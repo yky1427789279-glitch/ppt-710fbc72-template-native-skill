@@ -1,0 +1,52 @@
+{
+  "_example": "SCHEMATIC CONTRACT EXAMPLE ONLY — not output from an experiment or a formal case answer",
+  "case_id": "ILLUSTRATIVE-CASE",
+  "status": "partial",
+  "status_reason": "Illustrates honest degradation when PDF export is unavailable.",
+  "editable_source": {
+    "rel_path": "presentation.pptx",
+    "kind": "pptx",
+    "editable": true,
+    "exists": true,
+    "slide_count": 4
+  },
+  "export_artifact": {
+    "rel_path": "presentation.pdf",
+    "kind": "pdf",
+    "exists": false,
+    "pages": 0
+  },
+  "content_map": [
+    {
+      "slide": 1,
+      "role": "cover",
+      "source_anchor": "p.1",
+      "evidence": ["<runtime evidence ids>"],
+      "fields": []
+    }
+  ],
+  "compliance_checks": {
+    "schema": "compliance/v1",
+    "overall": "fail",
+    "summary": {"pass": 0, "warn": 0, "fail": 1, "skipped": 0},
+    "checks": [
+      {
+        "id": "export_pdf",
+        "status": "fail",
+        "detail": "Illustrative missing-renderer failure; actual checks and counts are computed at runtime."
+      }
+    ]
+  },
+  "exceptions": [
+    {
+      "code": "EXPORT_TOOL_MISSING",
+      "severity": "error",
+      "effect": "No PDF or rendered previews are available.",
+      "mitigation": "Install/enable LibreOffice or deliver the editable PPTX as partial."
+    }
+  ],
+  "uncertainty": [
+    "This JSON demonstrates field shape only; it is not a measured result."
+  ],
+  "change_records": []
+}

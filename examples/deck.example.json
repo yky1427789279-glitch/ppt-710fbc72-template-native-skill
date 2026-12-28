@@ -1,0 +1,51 @@
+{
+  "_example": "SCHEMATIC SYNTAX EXAMPLE ONLY — not a runnable case, scientific source, or prepared formal answer",
+  "slides": [
+    {
+      "role": "cover",
+      "title": "Paper title",
+      "subtitle": "Authors · venue",
+      "notes": "Open with the research question and preview the evidence.",
+      "source": "p.1"
+    },
+    {
+      "role": "method",
+      "title": "State the mechanism as a takeaway",
+      "key": "Explain why this mechanism addresses the research question.",
+      "steps": [
+        {"text": "First operation and its essential parameter", "source": "§3, p.3"},
+        {"text": "Second operation and its essential parameter", "source": "§3, p.4"}
+      ],
+      "notes": "Explain the operations, what to inspect, and the transition.",
+      "source": "§3, p.3",
+      "instruction": 1
+    },
+    {
+      "role": "result",
+      "title": "State the supported result and comparison",
+      "figures": [
+        {"id": "FIG-S1-1", "caption": "Fig. 1 | Method overview.", "source": "Fig. 1, p.3"},
+        {"id": "IMG-S2", "caption": "Supplied image | Evaluation condition.", "source": "p.5"}
+      ],
+      "bullets": [
+        {"text": "Interpret the comparison without exceeding its evidence scope", "source": "§4, p.5"}
+      ],
+      "notes": "Point to the relevant visual features, state the evaluation condition, and transition.",
+      "source": "§4, p.5",
+      "instruction": 2
+    },
+    {
+      "role": "conclusion",
+      "title": "Answer the opening question within the evidence boundary",
+      "takeaways": [
+        {"text": "Source-backed takeaway", "source": "§6, p.6"}
+      ],
+      "boundary": {"text": "State the dataset, configuration, or assumption that limits the claim", "source": "§6, p.6"},
+      "notes": "Close with the claim, its boundary, and the discussion question.",
+      "source": "§6, p.6"
+    }
+  ],
+  "uncertainty": [
+    "Replace every schematic field with content verified against the actual case sources."
+  ]
+}
