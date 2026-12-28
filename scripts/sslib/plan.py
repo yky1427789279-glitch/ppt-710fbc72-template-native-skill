@@ -20,6 +20,7 @@ from .core import (
     write_json,
 )
 from .evidence import index_units_by_id, locator_string
+from .tables import resolve_native_table
 
 ALLOWED_ROLES = {
     "cover", "agenda", "section", "background", "gap", "question", "objective",
@@ -703,6 +704,15 @@ def validate_plan(
 
     for idx, slide in enumerate(slides, start=1):
         sidx = idx
+        if "chart" in slide and slide.get("chart") is not None:
+            _issue(
+                errors,
+                "CHART_UNSUPPORTED",
+                "Native PowerPoint chart input is not implemented by the template-native renderer. "
+                "Use a registered original `figure` (kept as an image) or an evidence-backed native `table`; "
+                "the chart payload is never silently dropped or relabelled as a native chart.",
+                sidx,
+            )
         role = slide.get("role")
         if role not in ALLOWED_ROLES:
             _issue(warnings, "plan.unknown_role", f"Role '{role}' is not in the known role set; treated as custom.", sidx)
@@ -874,15 +884,22 @@ def validate_plan(
         if isinstance(tab, dict):
             tid = tab.get("id")
             rows = tab.get("rows")
+            _resolved_rows, _resolved_meta, resolution = resolve_native_table(tab, figure_index)
+            for message in resolution.get("errors") or []:
+                _issue(errors, "plan.table_selection_invalid", message, sidx, table=tid or f"inline-slide-{sidx}")
+            if resolution.get("explicit_excerpt"):
+                selection = resolution.get("selection") or {}
+                _issue(
+                    warnings,
+                    "plan.table_excerpt",
+                    f"Table {tid or f'inline-slide-{sidx}'} uses explicit {selection.get('mode')} selection: "
+                    f"source data rows {selection.get('source_row_indices')} ({resolution.get('shown_rows')} of {resolution.get('total_rows')}); "
+                    "finalize compares exactly those retained headers/rows/cells.",
+                    sidx,
+                )
             if tid:
                 if tid in data_tables_by_id:
-                    dt = data_tables_by_id[tid]
                     table_ids_used.append(tid)
-                    max_rows = int(tab.get("max_rows") or 7)
-                    if dt.get("n_rows", 0) > max_rows:
-                        _issue(warnings, "plan.table_truncated", f"Data table {tid} has {dt['n_rows']} data rows; slide will show the first {max_rows} (recorded as an exception).", sidx)
-                    if not tab.get("caption"):
-                        _issue(warnings, "plan.table_caption_missing", f"Table {tid} has no caption.", sidx)
                 elif tid in tables_by_id:
                     tinfo = tables_by_id[tid]
                     table_ids_used.append(tid)
@@ -890,12 +907,16 @@ def validate_plan(
                         _issue(errors, "plan.table_not_structured", f"PDF table {tid} has no structured rows; cite it as a figure crop or provide inline table.rows with exact values from evidence.", sidx)
                 else:
                     _issue(errors, "plan.unknown_table", f"Table id '{tid}' is not a known data table or PDF table.", sidx)
+                if not tab.get("caption"):
+                    _issue(warnings, "plan.table_caption_missing", f"Table {tid} has no caption.", sidx)
                 if not rows and not tab.get("evidence"):
                     _issue(warnings, "plan.table_no_evidence", f"Table {tid} has no evidence ids; cite the table's evidence unit.", sidx)
             elif rows:
                 # Inline native tables are real tables too; give them a deterministic
-                # identity for metrics even though they have no FIG/DATA asset id.
+                # identity for metrics and the final artifact summary.
                 table_ids_used.append(f"inline-slide-{sidx}")
+                if not tab.get("caption"):
+                    _issue(warnings, "plan.table_caption_missing", f"Inline table on slide {sidx} has no caption.", sidx)
                 if not tab.get("evidence"):
                     _issue(errors, "plan.inline_table_no_evidence", "Inline table rows require evidence ids so cells can be audited.", sidx)
             else:
@@ -932,20 +953,21 @@ def validate_plan(
         table_source_texts: list[str] = []
         tab = slide.get("table")
         if isinstance(tab, dict):
-            tid = tab.get("id")
-            src = None
-            if not tab.get("rows") and tid:
-                if tid in data_tables_by_id:
-                    src = data_tables_by_id[tid]
-                elif tid in tables_by_id:
-                    src = tables_by_id[tid]
-            if src and src.get("rows"):
-                max_rows = int(tab.get("max_rows") or 7)
+            resolved_rows, resolved_meta, resolution = resolve_native_table(tab, figure_index)
+            if resolved_rows:
+                header_rows = int(resolution.get("header_rows") or 0)
                 audit_slide = dict(slide)
-                audit_slide["table"] = dict(tab, rows=list(src["rows"])[:max_rows])
+                audit_slide["table"] = dict(
+                    tab,
+                    headers=list(resolution.get("headers") or []),
+                    rows=list(resolved_rows[header_rows:]),
+                )
+            if resolved_meta and resolved_meta.get("rows"):
+                # Registered table text may support its own numeric cells; inline rows
+                # never become scientific evidence for themselves.
                 table_source_texts = [
                     " ".join(str(c) for c in r) if isinstance(r, (list, tuple)) else str(r)
-                    for r in src["rows"]
+                    for r in resolved_meta.get("rows") or []
                 ]
         ops_fields: list[tuple[str, str]] = []
         if isinstance((edit or {}).get("ops"), list):
@@ -1014,11 +1036,21 @@ def validate_plan(
             if iid not in mapped:
                 _issue(warnings, "plan.instruction_unmapped", f"Workorder instruction #{iid} ({truncate(item.get('instruction', ''), 80)}) is not listed in change_requests.")
             else:
-                status = str(mapped[iid].get("status", "")).lower()
-                if status not in {"applied", "partial", "not_applicable"}:
-                    _issue(warnings, "plan.instruction_bad_status", f"change_requests[{iid}].status='{mapped[iid].get('status')}' should be applied/partial/not_applicable.")
-                if status in {"partial", "not_applicable"} and not mapped[iid].get("note"):
-                    _issue(warnings, "plan.instruction_no_note", f"change_requests[{iid}] is {status} without a note explaining why.")
+                cr = mapped[iid]
+                status = str(cr.get("status", "")).lower()
+                if status not in {"mapped", "applied", "partial", "not_applicable"}:
+                    _issue(warnings, "plan.instruction_bad_status", f"change_requests[{iid}].status='{cr.get('status')}' should be mapped/applied/partial/not_applicable.")
+                if status == "mapped":
+                    _issue(warnings, "plan.instruction_not_assessed", f"Workorder instruction #{iid} is only mapped; add the model's explicit applied/partial/not_applicable assessment. Required instructions cannot pass as mapped.")
+                if status in {"partial", "not_applicable"} and not str(cr.get("note") or cr.get("how") or "").strip():
+                    _issue(warnings, "plan.instruction_no_note", f"change_requests[{iid}] is {status} without a how/note explaining why.")
+                if status == "applied":
+                    if cr.get("assessment") == "not_confirmed":
+                        _issue(warnings, "plan.instruction_not_confirmed", f"change_requests[{iid}] claims applied without an explicit model assessment.")
+                    if not str(cr.get("note") or cr.get("how") or "").strip():
+                        _issue(warnings, "plan.instruction_no_note", f"change_requests[{iid}] is applied without a non-empty how/note.")
+                    if not cr.get("slides"):
+                        _issue(warnings, "plan.instruction_no_target", f"change_requests[{iid}] is applied without target slide(s).")
 
     # ---- language sanity ---------------------------------------------------
     lang = str(plan.get("language") or "").lower()
@@ -1108,6 +1140,7 @@ def validate_plan(
         "unique_evidence": len(unique_evidence),
         "figures_used": len(set(figure_ids_used)),
         "tables_used": len(set(table_ids_used)),
+        "charts_unsupported": sum(1 for slide in slides if "chart" in slide and slide.get("chart") is not None),
         "time_budget_sec": int(time_budget) if time_budget else None,
         "allocated_time_sec": allocated_time,
         "untimed_slides": untimed_slides,
@@ -1262,8 +1295,9 @@ def build_plan_template(brief: dict[str, Any], evidence_index: dict[str, Any], f
                 "instruction_id": item.get("index"),
                 "instruction": item.get("instruction"),
                 "slides": item.get("slides") or [],
-                "status": "applied" if item.get("instruction") else "not_applicable",
-                "how": "",
+                "status": "mapped",
+                "assessment": "not_confirmed",
+                "how": "Mechanical target placeholder only; replace with the model's explicit assessment.",
                 "note": "",
             }
             for item in wo.get("slide_instructions", [])
@@ -1275,7 +1309,7 @@ def build_plan_template(brief: dict[str, Any], evidence_index: dict[str, Any], f
             "Every number shown on a slide must be present in the cited evidence text (validate-plan checks this). Put derived numbers in derived_numbers with formula + evidence.",
             "Use figure ids from work/figure_index.json and data table ids from work/figure_index.json; keep captions tied to the source label (e.g. 'Fig. 2 | ...').",
             "In edit/adapt mode keep edit.source_slide, set only fields you change; locked slides must keep action='keep' and untouched fields.",
-            "Map each workorder instruction in change_requests (applied/partial/not_applicable + note).",
+            "Assess every workorder instruction explicitly in change_requests: mapped is only a mechanical candidate; applied needs how/note + target slides; partial/not_applicable need a reason and leave required delivery partial.",
             "Run: slideskill.py validate-plan --plan work/slide_plan.json",
         ],
     }
@@ -1648,9 +1682,9 @@ def auto_plan(
                         "evidence": [asset["evidence"]] if asset.get("evidence") else [],
                     }
                 elif asset["type"] == "data_table":
-                    slide["table"] = {"id": asset["id"], "caption": cap or label, "max_rows": 7, "evidence": []}
+                    slide["table"] = {"id": asset["id"], "caption": cap or label, "evidence": []}
                 elif asset["type"] == "pdf_table":
-                    slide["table"] = {"id": asset["id"], "caption": cap or label, "max_rows": 7, "evidence": [asset["evidence"]] if asset.get("evidence") else []}
+                    slide["table"] = {"id": asset["id"], "caption": cap or label, "evidence": [asset["evidence"]] if asset.get("evidence") else []}
                 ev_ids = [asset["evidence"]] if asset.get("evidence") else []
                 # Prefer result sentences that support this exhibit: metric keywords first,
                 # token overlap with the caption next, same page only as a tie-breaker.
@@ -1858,9 +1892,10 @@ def auto_plan(
                         "instruction_id": item.get("index"),
                         "instruction": item.get("instruction"),
                         "slides": sorted(matched),
-                        "status": "applied",
+                        "status": "mapped",
+                        "assessment": "not_confirmed",
                         "how": "auto-plan routed this instruction to slide(s) " + ", ".join(str(n) for n in sorted(matched)),
-                        "note": "keyword/role routing by the extractive baseline; check that the slide content actually satisfies the instruction",
+                        "note": "keyword/role routing by the extractive baseline only; the model must explicitly assess whether the slide satisfies the instruction",
                     }
                 )
             else:
@@ -1869,9 +1904,10 @@ def auto_plan(
                         "instruction_id": item.get("index"),
                         "instruction": item.get("instruction"),
                         "slides": [],
-                        "status": "not_applicable",
+                        "status": "mapped",
+                        "assessment": "not_confirmed",
                         "how": "",
-                        "note": "auto-plan could not match this instruction to a slide; author a manual plan and map it in change_requests",
+                        "note": "auto-plan could not match this instruction to a slide; author a manual plan and explicitly assess it in change_requests",
                     }
                 )
         plan["change_requests"] = change_requests
@@ -1889,16 +1925,15 @@ def _auto_plan_edit(brief: dict[str, Any], evidence_index: dict[str, Any], figur
     for item in instructions:
         text = item.get("instruction") or ""
         target = (item.get("slides") or [None])[0]
-        status = "not_applicable"
+        status = "mapped"
         how = ""
-        note = "auto-plan only applies simple title rewrites; author a manual plan for this instruction"
+        note = "auto-plan only proposes simple title rewrites; the model must explicitly assess this instruction"
         m = re.search(r"(?:标题|title)\s*(?:改为|改成|设为|to|:|=)\s*[“\"']?([^”\"']+)[”\"']?", text, re.IGNORECASE)
         if m and target:
             title_overrides[int(target)] = m.group(1).strip()
-            status = "applied"
-            how = f"title of slide {target} replaced"
-            note = ""
-        change_requests.append({"instruction_id": item.get("index"), "instruction": text, "slides": item.get("slides") or [], "status": status, "how": how, "note": note})
+            how = f"title of slide {target} is a mechanical rewrite candidate"
+            note = "The title operation was generated mechanically; semantic instruction completion still needs explicit model assessment."
+        change_requests.append({"instruction_id": item.get("index"), "instruction": text, "slides": item.get("slides") or [], "status": status, "assessment": "not_confirmed", "how": how, "note": note})
     slides = []
     for i, ds in enumerate(deck_slides, start=1):
         new_title = title_overrides.get(i)

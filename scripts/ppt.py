@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""weekly-skill: paper -> academic deck. Two commands.
+"""weekly-skill: paper -> academic deck. Three delivery commands.
 
     python3 ppt.py inspect   # read /input, index the paper, write work/brief.md (+ print it)
     # ... you write work/deck.json (schema: SKILL.md section 3) ...
-    python3 ppt.py build     # deck.json -> presentation.pptx + PDF + previews + result.json
+    python3 ppt.py build     # deck.json -> PPTX + PDF + previews + mechanical result
+    # ... inspect montage and fill work/visual-review.json from its template ...
+    python3 ppt.py review    # saved state + hash-bound visual review -> final result
 
 The scripts do the mechanical work (template inheritance, text fitting, evidence
 locators, numeric audit, PDF export, compliance report). You do the intellectual
@@ -26,7 +28,7 @@ SKILL_DIR = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from sslib import core, deck, evidence, finalize, intake, plan as planlib, render, versioning  # noqa: E402
+from sslib import core, deck, evidence, finalize, intake, layout_gallery, pairing, plan as planlib, render, versioning  # noqa: E402
 from sslib.core import (  # noqa: E402
     DEFAULT_INPUT_DIR,
     DEFAULT_OUTPUT_DIR,
@@ -155,7 +157,7 @@ def ensure_deps() -> dict[str, Any]:
         except Exception:
             return False
 
-    out: dict[str, Any] = {"installed": [], "missing": [], "soffice": None}
+    out: dict[str, Any] = {"installed": [], "missing": [], "optional_missing": [], "soffice": None}
     missing: list[str] = []
     if not has("pptx"):
         missing.append("python-pptx")
@@ -172,7 +174,9 @@ def ensure_deps() -> dict[str, Any]:
     if not has("pymupdf") and not has("fitz"):
         out["missing"].append("pymupdf")
     if not has("PIL"):
-        out["missing"].append("pillow")
+        # The gallery is optional at inspect time.  Keep the existing install
+        # attempt above, but never let its absence suppress textual inspection.
+        out["optional_missing"].append("pillow")
     out["soffice"] = core.find_soffice()
     return out
 
@@ -198,6 +202,9 @@ def write_result_skeleton(output_dir: Path, brief: dict[str, Any], stage: str) -
             "case_id": brief.get("case_id"),
             "status": "partial",
             "status_reason": f"result-first skeleton written by `{stage}`; the deck has not been built and finalized yet",
+            "mechanical_status": "partial",
+            "mechanical_status_reason": "build/finalize have not completed",
+            "visual_review": {"schema": "visual-review-state/v1", "status": "pending", "reason_code": "VISUAL_REVIEW_PENDING", "blocking": True, "pptx_sha256": None, "montage_sha256": None, "record": None},
             "generated_at": now_iso(),
             "editable_source": {"path": str(output_dir / "presentation.pptx"), "exists": False, "sha256": None},
             "export_artifact": {"exists": False, "path": None},
@@ -223,6 +230,9 @@ def write_post_build_result(output_dir: Path, brief: dict[str, Any], reason: str
             "case_id": brief.get("case_id"),
             "status": "partial",
             "status_reason": reason,
+            "mechanical_status": "partial",
+            "mechanical_status_reason": reason,
+            "visual_review": {"schema": "visual-review-state/v1", "status": "pending", "reason_code": "VISUAL_REVIEW_PENDING", "blocking": True, "pptx_sha256": sha256_file(pptx) if pptx.is_file() else None, "montage_sha256": sha256_file(output_dir / "preview" / "montage.png"), "record": None},
             "generated_at": now_iso(),
             "editable_source": {"path": str(pptx), "exists": pptx.is_file(), "sha256": sha256_file(pptx) if pptx.is_file() else None},
             "export_artifact": {"exists": pdf.is_file(), "path": str(pdf) if pdf.is_file() else None},
@@ -348,7 +358,7 @@ def write_reading_pack(index: dict[str, Any], figs: dict[str, Any], work_dir: Pa
     return path
 
 
-def write_brief_md(brief: dict[str, Any], index: dict[str, Any], figs: dict[str, Any], template_profile: dict[str, Any], work_dir: Path, paper_path: Path, paper_chars: int) -> str:
+def write_brief_md(brief: dict[str, Any], index: dict[str, Any], figs: dict[str, Any], template_profile: dict[str, Any], work_dir: Path, paper_path: Path, paper_chars: int, gallery: dict[str, Any] | None = None) -> str:
     L: list[str] = []
     mode = brief.get("mode") or "build"
     L.append(f"# Brief — case `{brief.get('case_id')}`")
@@ -377,6 +387,14 @@ def write_brief_md(brief: dict[str, Any], index: dict[str, Any], figs: dict[str,
                     label += f" (master {int(lo.get('master_index') or 0) + 1})"
                 parts.append(f"`{label}`[{','.join(phs)}]")
             L.append(f"  - layouts: {' · '.join(parts)}")
+    if gallery:
+        gallery_path = _rel(gallery.get("path") or (work_dir / "layout-gallery.png"), work_dir.parent)
+        if gallery.get("status") == "available":
+            nature = "structural wireframe" if gallery.get("nature") == "structural_wireframe" else str(gallery.get("nature") or "unknown")
+            qualifier = " — **not an Office render or template visual preview**" if gallery.get("nature") == "structural_wireframe" else ""
+            L.append(f"- **layout gallery**: `{gallery_path}` — {nature}{qualifier}; {gallery.get('layout_count', 0)} candidates. **Open this image with an image-reading tool before planning or selecting layouts.** Use its global indices, qualified `M<n>:name` selectors, master identities and actual placeholder geometry as one selection input; final authority remains each actual slide→layout→master binding and the exported preview.")
+        else:
+            L.append(f"- **layout gallery**: `{gallery_path}` — **gallery unavailable** ({gallery.get('reason_code') or 'UNKNOWN'}: {gallery.get('reason') or 'no reason recorded'}). Continue with the textual layout list and `template_profile.json`; do not infer a visual rendering from the missing image.")
     sd = brief.get("starting_deck") or {}
     if sd.get("exists"):
         prof = read_json(work_dir / "starting_deck_profile.json")
@@ -393,8 +411,10 @@ def write_brief_md(brief: dict[str, Any], index: dict[str, Any], figs: dict[str,
     if instr:
         L.append(f"- **workorder instructions** ({len(instr)}) — every one must be satisfied; tag the slide that fulfils each with `\"instruction\": <n>`:")
         for it in instr:
-            raw_idx = ((it.get("raw") or {}).get("index"))
-            target = f"slide {raw_idx}" if raw_idx is not None else "any slide"
+            target_slides = [n for n in (it.get("slides") or []) if isinstance(n, int) and n > 0]
+            target = ("slide " + "/".join(str(n) for n in target_slides)) if target_slides else "any slide"
+            if it.get("target_error"):
+                target = "unresolved target"
             L.append(f"  - [{it.get('index')}] ({target}) `{it.get('action')}`: {_short(it.get('instruction') or it.get('detail'), 200)}")
     L.append(f"- **output contract**: {', '.join(brief.get('output_contract') or core.OUTPUT_CONTRACT_FIELDS)}")
     L.append("")
@@ -460,8 +480,12 @@ def write_brief_md(brief: dict[str, Any], index: dict[str, Any], figs: dict[str,
     L.append("")
     L.append("## Next")
     L.append("1. Read `reading_pack.md`, then the relevant method/results pages in `paper.txt`; the pack locates passages but does not replace their context.")
-    L.append("2. Write `work/deck.json` following SKILL.md §3 — one entry per slide, exact slide count, `\"source\"` locators for every claim that carries a number.")
-    L.append(f"3. Run `python3 {SKILL_ROOT}/scripts/ppt.py build`.")
+    if gallery and gallery.get("status") == "available":
+        L.append("2. **Actually view `work/layout-gallery.png` before writing the plan.** It is a structural wireframe, not an Office render; use it with the textual profile, then confirm final slide→layout→master bindings and exported previews after build.")
+    else:
+        L.append("2. The optional layout gallery is unavailable; use the textual layout list and `template_profile.json` before planning. Do not claim that a gallery or template rendering was viewed.")
+    L.append("3. Write `work/deck.json` following SKILL.md §3 — one entry per slide, exact slide count, `\"source\"` locators for every claim that carries a number. Layout choice should fit content; do not force meaningless variety or use an aesthetic score.")
+    L.append(f"4. Run `python3 {SKILL_ROOT}/scripts/ppt.py build`.")
     text = "\n".join(L)
     write_text(work_dir / "brief.md", text)
     return text
@@ -513,16 +537,23 @@ def _key_numbers(index: dict[str, Any], max_items: int = 40) -> list[tuple[str, 
 
 def cmd_inspect(args) -> int:
     input_dir, work_dir, output_dir = resolve_paths(args)
-    work_dir.mkdir(parents=True, exist_ok=True)
     if not input_dir.exists():
         print(f"ERROR: input directory not found: {input_dir}")
         return 2
+    try:
+        pairing.ensure_pairing(work_dir, output_dir, pairing.infer_case_id(input_dir), create=True)
+    except pairing.PairingError as exc:
+        print(f"ERROR [{exc.code}]: {exc}")
+        return 2
+    work_dir.mkdir(parents=True, exist_ok=True)
     deps = ensure_deps()
     if deps["installed"]:
         print(f"[installed missing runtime packages: {', '.join(deps['installed'])}]")
     if deps["missing"]:
         print(f"ERROR: required Python packages are missing and could not be installed: {', '.join(deps['missing'])}. Install them (pip install …) and rerun inspect.")
         return 3
+    if deps.get("optional_missing"):
+        print(f"[warn] optional packages unavailable: {', '.join(deps['optional_missing'])}; layout gallery will be recorded as unavailable and textual inspect will continue.")
     overrides = {"mode": getattr(args, "mode", None), "slides": getattr(args, "slides", None), "template": getattr(args, "template", None), "starting_deck": getattr(args, "starting_deck", None)}
     t0 = time.time()
     with timer(work_dir, "inspect"):
@@ -542,11 +573,29 @@ def cmd_inspect(args) -> int:
     paper_path, paper_chars = write_paper_txt(brief, idx, work_dir)
     write_reading_pack(idx, figs, work_dir)
     template_profile = read_json(work_dir / "template_profile.json")
-    brief_md = write_brief_md(brief, idx, figs, template_profile, work_dir, paper_path, paper_chars)
+    gallery = layout_gallery.generate_layout_gallery(template_profile, work_dir)
+    gallery_state = load_state(work_dir)
+    gallery_state["layout_gallery"] = gallery
+    save_state(work_dir, gallery_state)
+    if gallery.get("status") != "available":
+        add_exceptions(work_dir, [exception(
+            "LAYOUT_GALLERY_UNAVAILABLE",
+            gallery.get("reason") or "Layout gallery is unavailable.",
+            severity="info",
+            effect="No layout-gallery image is available for planning; the existing text layout list and template profile remain usable.",
+            mitigation="Open the textual layouts/template_profile.json. Install Pillow or resolve the recorded gallery error if an image is needed.",
+            where="sslib.layout_gallery.generate_layout_gallery",
+        )])
+    brief_md = write_brief_md(brief, idx, figs, template_profile, work_dir, paper_path, paper_chars, gallery=gallery)
     if not (output_dir / "result.json").is_file() or getattr(args, "force_result", False):
         write_result_skeleton(output_dir, brief, "inspect")
     stdout_utf8()
     print(brief_md)
+    gallery_display_path = _rel(gallery.get("path") or (work_dir / "layout-gallery.png"), work_dir.parent)
+    if gallery.get("status") == "available":
+        print(f"[layout-gallery: {gallery_display_path}; structural wireframe — NOT AN OFFICE RENDER; view before planning]")
+    else:
+        print(f"[layout-gallery: {gallery_display_path}; gallery unavailable; {gallery.get('reason_code')}: {gallery.get('reason')}]")
     print(f"[inspect: {len(idx.get('units', []))} evidence units, {len(figs.get('figures', []))} figures, {time.time() - t0:.1f}s; result.json skeleton written to {_rel(output_dir, work_dir.parent)}]")
     if not deps.get("soffice"):
         print("[warn] LibreOffice (soffice) not found: the PPTX will still build, but there will be no PDF/previews and status=partial. If the runtime has an office-renderer, convert presentation.pptx with it and pass `build --pdf-source PATH`.]")
@@ -676,10 +725,20 @@ class Converter:
             return []
         out: list[str] = []
 
-        def add(ids):
+        def add(ids) -> bool:
+            """Add unique IDs and report whether this locator resolved any source.
+
+            Resolution success is deliberately independent of whether ``out`` grew:
+            a second, overlapping locator is still successful when its ID is already
+            present from an earlier locator in the same field.
+            """
+            resolved = False
             for i in ids or []:
-                if i and i not in out:
-                    out.append(i)
+                if i:
+                    resolved = True
+                    if i not in out:
+                        out.append(i)
+            return resolved
 
         for item in _as_list(src):
             if isinstance(item, dict):
@@ -688,52 +747,69 @@ class Converter:
             if not s:
                 continue
             if s in self.units_by_id:            # already an id
-                add([s])
+                item_resolved = add([s])
+                if not item_resolved:
+                    self.report["unresolved_sources"].append({"where": where, "source": s})
                 continue
             if s in self.figures_by_id:
-                add([self.figures_by_id[s].get("caption_evidence_id")])
+                item_resolved = add([self.figures_by_id[s].get("caption_evidence_id")])
+                if not item_resolved:
+                    self.report["unresolved_sources"].append({"where": where, "source": s})
                 continue
             if s in self.tables_by_id:
-                add([self.tables_by_id[s].get("caption_evidence_id")])
+                item_resolved = add([self.tables_by_id[s].get("caption_evidence_id")])
+                if not item_resolved:
+                    self.report["unresolved_sources"].append({"where": where, "source": s})
                 continue
             if s in self.data_by_id:
                 dt = self.data_by_id[s]
-                add([u["id"] for u in self.index.get("units", []) if u.get("source_id") == dt.get("source_id")][:40])
+                item_resolved = add([u["id"] for u in self.index.get("units", []) if u.get("source_id") == dt.get("source_id")][:40])
+                if not item_resolved:
+                    self.report["unresolved_sources"].append({"where": where, "source": s})
                 continue
             if s.lower() in self.source_names:      # a source file name such as "results.csv" / "paper"
-                add(self.by_source.get(self.source_names[s.lower()], [])[:40])
+                item_resolved = add(self.by_source.get(self.source_names[s.lower()], [])[:40])
+                if not item_resolved:
+                    self.report["unresolved_sources"].append({"where": where, "source": s})
                 continue
-            before = len(out)
+            item_resolved = False
             # Verbatim quotes must be matched before punctuation/locator stripping.
             # Otherwise parentheses and decimal section-like tokens turn an exact quote
             # into a fuzzy search that can accidentally cite deck.json itself.
             if len(s) >= 14:
                 exact_quote = self._quote_units(s, exact_only=True)
                 if exact_quote:
-                    add(exact_quote)
+                    item_resolved = add(exact_quote)
                     continue
             rest = s
             for m in PAGE_RE.finditer(s):
-                add(self._page_units(int(m.group(1))))
+                if add(self._page_units(int(m.group(1)))):
+                    item_resolved = True
             for m in FIG_RE.finditer(s):
-                add(self._label_units("figure", m.group(1)))
+                if add(self._label_units("figure", m.group(1))):
+                    item_resolved = True
             for m in TAB_RE.finditer(s):
-                add(self._label_units("table", m.group(1)))
+                if add(self._label_units("table", m.group(1))):
+                    item_resolved = True
             for m in SEC_RE.finditer(s):
-                add(self._section_units(m.group(1)))
+                if add(self._section_units(m.group(1))):
+                    item_resolved = True
             rest = PAGE_RE.sub(" ", FIG_RE.sub(" ", TAB_RE.sub(" ", SEC_RE.sub(" ", s))))
             rest = re.sub(r"[\s,;，；/|()（）\[\]]+", " ", rest).strip()
             # section names like "Introduction", "Methods", "结论"
             if rest and len(rest) <= 40 and rest.lower() not in {"abstract", "paper", "source", "fig", "table"}:
                 hit = [sec for sec in self.sections if rest.lower() in sec.lower()]
                 for sec in hit[:2]:
-                    add(self.sections[sec][:8])
+                    if add(self.sections[sec][:8]):
+                        item_resolved = True
             # a quote (>= 14 chars): find the unit that contains it
             if len(rest) >= 14:
-                add(self._quote_units(rest))
+                if add(self._quote_units(rest)):
+                    item_resolved = True
             if rest.lower() == "abstract":
-                add([u["id"] for u in self.index.get("units", []) if u.get("kind") == "paragraph" and u.get("page") == 1][:6])
-            if len(out) == before:
+                if add([u["id"] for u in self.index.get("units", []) if u.get("kind") == "paragraph" and u.get("page") == 1][:6]):
+                    item_resolved = True
+            if not item_resolved:
                 self.report["unresolved_sources"].append({"where": where, "source": s})
         return out
 
@@ -978,8 +1054,12 @@ class Converter:
                 ]
                 s["bullets"] = list(s.get("bullets") or []) + [b for b in metric_bullets if b["text"]]
                 provided_bullets = True
-        if isinstance(e.get("chart"), dict):
-            s["chart"] = dict(e["chart"])
+        if e.get("chart") is not None:
+            # Preserve the unsupported request for validation/final reporting.  The
+            # template-native renderer does not consume it and must never turn it
+            # into a silent success or relabel a picture as a native chart.
+            s["chart"] = dict(e["chart"]) if isinstance(e.get("chart"), dict) else e.get("chart")
+            self.report.setdefault("unsupported_charts", []).append({"where": where, "slide": i})
         slide_ids = self.resolve(e.get("source"), where)
         for eid in s.get("claim_evidence") or []:
             if eid not in slide_ids:
@@ -1247,6 +1327,13 @@ class Converter:
 
     # -- workorder -------------------------------------------------------------
     def build_change_requests(self, deck: dict[str, Any], plan: dict[str, Any]) -> list[dict[str, Any]]:
+        """Separate mechanical instruction routing from the model's explicit assessment.
+
+        Tags, workorder page positions and keep/update/remove entries can only produce
+        ``mapped``.  ``applied`` requires an explicit status in deck.instructions, a
+        non-empty explanation and at least one target slide.  These fields record the
+        model's assessment; they are not automatic proof of semantic fulfilment.
+        """
         instr = ((self.brief.get("workorder") or {}).get("interpreted") or {}).get("slide_instructions") or []
         if not instr:
             return []
@@ -1261,55 +1348,104 @@ class Converter:
                 idx = int(it.get("index", 0))
             except Exception:
                 idx = 0
+            raw_instruction = it.get("raw") if isinstance(it.get("raw"), dict) else {}
+            has_explicit_index = any(re.sub(r"[^a-z0-9]", "", str(key).lower()) == "index" for key in raw_instruction)
             try:
-                slide_no = int((it.get("raw") or {}).get("index"))
+                # Only the intake-validated target may be routed.  In particular,
+                # an invalid raw index must not fall back to the instruction ordinal.
+                slide_no = int(it.get("slide")) if has_explicit_index and it.get("target_source") == "index" else None
             except Exception:
                 slide_no = None
             action = str(it.get("action") or "").strip()
             detail = str(it.get("instruction") or it.get("detail") or (it.get("raw") or {}).get("detail") or "").strip()
-            status, note = None, ""
+
+            # Mechanical candidate mapping only. Never turn this into applied/partial/
+            # not_applicable without an explicit model assessment.
+            targets: list[int] = []
+            mapping_basis = "unmapped"
+            mapping_note = "No mechanical target-slide candidate; model assessment is still required."
+            tagged = [s for s in slides if idx in _instr_tag(s.get("instruction"))]
+            if tagged:
+                targets = [int(s["index"]) for s in tagged]
+                mapping_basis = "instruction_tag"
+                mapping_note = "; ".join(f"slide {s['index']}: {_short(s.get('title') or s.get('claim') or s.get('role'), 60)}" for s in tagged[:3])
+            elif mode == "build" and slide_no is not None and 1 <= slide_no <= len(slides):
+                s = slides[slide_no - 1]
+                targets = [slide_no]
+                mapping_basis = "workorder_page_position"
+                mapping_note = f"slide {slide_no} ({s.get('role')}): {_short(s.get('title'), 60)}"
+            elif mode != "build":
+                src_slide = slide_no if slide_no is not None else (None if has_explicit_index else idx)
+                entries = [s for s in slides if src_slide is not None and (s.get("edit") or {}).get("source_slide") == src_slide]
+                if entries:
+                    s = entries[0]
+                    targets = [int(s["index"])]
+                    mapping_basis = "edit_entry"
+                    mapping_note = f"starting slide {src_slide} → {s['edit'].get('action')}: {_short(s.get('title') or s['edit'].get('reason') or '', 60)}"
+                elif src_slide is not None and action.lower() in {"keep", "preserve", "none", "unchanged", ""}:
+                    mapping_basis = "keep_instruction"
+                    mapping_note = f"starting slide {src_slide} is a keep candidate; no semantic completion is inferred"
+
+            status = "mapped"
+            note = mapping_note
+            assessment = "not_confirmed"
             ex = explicit.get(str(idx), explicit.get(idx))
-            if ex is not None:
-                if isinstance(ex, dict):
-                    status = str(ex.get("status") or "applied").lower()
-                    note = str(ex.get("note") or ex.get("how") or ex.get("detail") or "")
+            explicit_targets = False
+            if isinstance(ex, dict):
+                supplied_note = str(ex.get("note") or ex.get("how") or ex.get("detail") or "").strip()
+                note = supplied_note or mapping_note
+                for key in ("slides", "slide", "target_slides", "target_slide", "target_pages", "target_page"):
+                    if key in ex:
+                        explicit_targets = True
+                        targets = _target_slide_numbers(ex.get(key))
+                        mapping_basis = "model_explicit"
+                        break
+                raw_status = ex.get("status")
+                if raw_status is not None and str(raw_status).strip():
+                    status = _normalise_instruction_status(raw_status)
+                    assessment = "model_explicit"
+                    # A mechanical mapping description is not the model's explanation
+                    # for an applied/partial/not_applicable assessment.
+                    note = supplied_note or (mapping_note if status == "mapped" else "")
+            elif ex is not None:
+                txt = str(ex)
+                m = re.match(r"\s*(mapped|applied|partial|not_applicable|not applicable|na)\s*[:：\-—]\s*(.*)", txt, re.I | re.S)
+                if m:
+                    status = _normalise_instruction_status(m.group(1))
+                    note = m.group(2).strip()
+                    if not note and status == "mapped":
+                        note = mapping_note
+                    assessment = "model_explicit"
                 else:
-                    txt = str(ex)
-                    m = re.match(r"\s*(applied|partial|not_applicable|not applicable|na)\s*[:：\-—]?\s*(.*)", txt, re.I)
-                    if m:
-                        status = m.group(1).lower().replace(" ", "_")
-                        note = m.group(2)
-                    else:
-                        status, note = "applied", txt
-                if status == "na":
-                    status = "not_applicable"
-            if status is None:
-                tagged = [s for s in slides if idx in _instr_tag(s.get("instruction"))]
-                if tagged:
-                    status = "applied"
-                    note = "; ".join(f"slide {s['index']}: {_short(s.get('title') or s.get('claim') or s.get('role'), 60)}" for s in tagged[:3])
-                elif mode == "build":
-                    pos = slide_no if slide_no is not None else None
-                    if pos is not None and 1 <= pos <= len(slides):
-                        s = slides[pos - 1]
-                        status = "applied"
-                        note = f"slide {pos} ({s.get('role')}): {_short(s.get('title'), 60)}"
-                    else:
-                        status, note = "partial", f"instruction names slide {slide_no} but the deck has {len(slides)} slides"
-                else:
-                    src_slide = slide_no if slide_no is not None else idx
-                    entries = [s for s in slides if (s.get("edit") or {}).get("source_slide") == src_slide]
-                    if entries:
-                        s = entries[0]
-                        status = "applied"
-                        note = f"starting slide {src_slide} → {s['edit'].get('action')}: {_short(s.get('title') or s['edit'].get('reason') or '', 60)}"
-                    elif action.lower() in {"keep", "preserve", "none", "unchanged", ""}:
-                        status, note = "applied", f"starting slide {src_slide} kept unchanged"
-                    else:
-                        status, note = "partial", f"no deck.json entry addresses starting slide {src_slide} ({action}: {detail[:60]})"
-            cr = {"instruction_id": idx, "status": status, "instruction": f"{action}: {detail}"[:200]}
+                    # Free text is an explanation, not an implicit applied declaration.
+                    note = txt.strip() or mapping_note
+            if not explicit_targets:
+                targets = list(dict.fromkeys(targets))
+
+            cr: dict[str, Any] = {
+                "instruction_id": idx,
+                "status": status,
+                "instruction": f"{action}: {detail}"[:200],
+                "slides": targets,
+                "assessment": assessment,
+                "mapping_basis": mapping_basis,
+            }
             if note:
                 cr["how"] = note
+            if status == "applied":
+                missing = []
+                if assessment != "model_explicit":
+                    missing.append("explicit model status")
+                if not str(note or "").strip():
+                    missing.append("non-empty how/note")
+                if not targets:
+                    missing.append("target slide(s)")
+                if missing:
+                    # The model attempted an applied assessment but its record is incomplete.
+                    cr["status"] = "partial"
+                    cr["how"] = (str(note or "").strip() + "; " if str(note or "").strip() else "") + "incomplete applied record: missing " + ", ".join(missing)
+            elif status in {"partial", "not_applicable"} and not str(note or "").strip():
+                cr["how"] = f"explicit {status} assessment needs a specific reason"
             crs.append(cr)
         return crs
 
@@ -1339,90 +1475,103 @@ def _instr_tag(v: Any) -> list[int]:
     return out
 
 
+def _normalise_instruction_status(value: Any) -> str:
+    status = str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
+    return "not_applicable" if status == "na" else status
+
+
+def _target_slide_numbers(value: Any) -> list[int]:
+    """Normalise explicit target-page fields without inferring pages from prose."""
+    out: list[int] = []
+    for item in _as_list(value):
+        try:
+            number = int(str(item).strip())
+        except Exception:
+            continue
+        if number > 0 and number not in out:
+            out.append(number)
+    return out
+
+
 # ---------------------------------------------------------------------------
-# numeric auto-resolve (advisory audit: fix what is fixable, flag the rest)
+# numeric evidence suggestions (never automatic semantic attach/exemption)
 # ---------------------------------------------------------------------------
 
 def auto_resolve_numbers(plan: dict[str, Any], conv: Converter, ctx: dict[str, Any]) -> tuple[list[dict], list[dict], list[dict]]:
-    """Advisory numeric audit: attach the page a number comes from, exempt PDF-spacing artefacts,
-    and flag what is genuinely absent. Returns (resolved, spaced, flagged)."""
+    """Suggest numeric evidence without changing citations or exemptions.
+
+    A shared numeric token is not evidence of shared meaning. Every miss therefore
+    stays unmatched until the model reviews subject, method, dataset, conditions and
+    units, then writes an explicit ``source`` and rebuilds. PDF-spaced digit matches
+    are candidates too, never automatic exemptions.
+
+    The legacy return shape is retained: ``(resolved, spaced, flagged)``. ``resolved``
+    is always empty; detailed suggestions are stored in
+    ``plan['number_evidence_suggestions']`` and reported by ``cmd_build``.
+    """
     units_by_id = conv.units_by_id
-    resolved: list[dict] = []
+    resolved: list[dict] = []  # compatibility only: this function performs no attach
     spaced: list[dict] = []
     flagged: list[dict] = []
-    seen: set[tuple] = set()
-    for _ in range(4):
-        report = planlib.validate_plan(plan, ctx["index"], ctx["figs"], ctx["brief"], ctx["template_profile"], ctx["starting_profile"])
-        misses = [e for e in report["errors"] if e.get("code") == "plan.unmatched_number"]
-        if not misses:
-            break
-        progress = False
-        for miss in misses:
-            sidx = miss.get("slide")
-            if not sidx or sidx < 1 or sidx > len(plan["slides"]):
-                continue
-            slide = plan["slides"][sidx - 1]
-            token = str(miss.get("token") or "")
-            key = (sidx, token, str(miss.get("field")))
-            if key in seen:
-                continue
-            seen.add(key)
-            norm_keys = core.number_keys(core._normalise_number_token(token))
-            ex = list(slide.get("number_exemptions") or [])
+    suggestions: list[dict] = []
+    report = planlib.validate_plan(plan, ctx["index"], ctx["figs"], ctx["brief"], ctx["template_profile"], ctx["starting_profile"])
+    misses = [e for e in report.get("errors", []) if e.get("code") == "plan.unmatched_number"]
 
-            def exempt(reason: str):
-                if not any(str(x.get("token")) == token for x in ex if isinstance(x, dict)):
-                    ex.append({"token": token, "reason": reason})
-                slide["number_exemptions"] = ex
+    def candidate(unit: dict[str, Any], match_type: str) -> dict[str, Any]:
+        return {
+            "evidence": unit.get("id"),
+            "locator": evidence.locator_string(unit),
+            "quote": core.truncate(core.norm_text(unit.get("text")), 360),
+            "match_type": match_type,
+        }
 
-            # 1) a unit anywhere in the sources that the strict audit accepts for this token
-            hit_id = None
-            for cand in evidence.find_evidence(ctx["index"], token, top=6, numbers_only=True):
-                allowed_keys, allowed_text = planlib._allowed_numbers_for([cand["id"]], units_by_id, [], [])
-                if bool(norm_keys & allowed_keys) or any(planlib._token_in_text(k, allowed_text) for k in norm_keys if len(k) >= 2):
-                    hit_id = cand["id"]
-                    break
-            if hit_id:
-                ids = list(slide.get("evidence") or [])
-                if hit_id not in ids:
-                    ids.append(hit_id)
-                slide["evidence"] = ids
-                fld = str(miss.get("field") or "")
-                m = re.match(r"bullets?\[(\d+)\]", fld)
-                if m and slide.get("bullets"):
-                    bi = int(m.group(1))
-                    if bi < len(slide["bullets"]):
-                        be = list(slide["bullets"][bi].get("evidence") or [])
-                        if hit_id not in be:
-                            be.append(hit_id)
-                        slide["bullets"][bi]["evidence"] = be
-                unit = units_by_id.get(hit_id, {})
-                resolved.append({"slide": sidx, "field": miss.get("field"), "token": token, "evidence": hit_id, "locator": evidence.locator_string(unit) if unit else hit_id})
-                progress = True
+    for miss in misses:
+        sidx = miss.get("slide")
+        if not sidx or sidx < 1 or sidx > len(plan["slides"]):
+            continue
+        slide = plan["slides"][sidx - 1]
+        token = str(miss.get("token") or "")
+        norm_keys = core.number_keys(core._normalise_number_token(token))
+        candidates: list[dict[str, Any]] = []
+        for cand in evidence.find_evidence(ctx["index"], token, top=6, numbers_only=True):
+            unit = units_by_id.get(cand.get("id"))
+            if not unit:
                 continue
-            # 2) PDF extraction spaced the digits ("7 . 7 · 10 19" for 7.7×10¹⁹): the strict audit can
-            #    never see it, so exempt it with the locator rather than call it "not found"
+            allowed_keys, allowed_text = planlib._allowed_numbers_for([cand["id"]], units_by_id, [], [])
+            if bool(norm_keys & allowed_keys) or any(planlib._token_in_text(k, allowed_text) for k in norm_keys if len(k) >= 2):
+                candidates.append(candidate(unit, "same_numeric_token_only"))
+
+        reason = "semantic_confirmation_required" if candidates else "not_found_in_index"
+        if not candidates:
             loose = _loose_number_pattern(token)
             if loose:
-                unit = None
-                for u in ctx["index"].get("units", []):
-                    m = loose.search(str(u.get("text") or ""))
-                    if m and re.search(r"\s", m.group(0)):   # only a *spaced* match counts as an artefact
-                        unit = u
-                        break
-                if unit:
-                    loc = evidence.locator_string(unit)
-                    exempt(f"present in the source as spaced digits (PDF extraction): {loc}")
-                    spaced.append({"slide": sidx, "field": miss.get("field"), "token": token, "locator": loc})
-                    progress = True
-                    continue
-            # 3) genuinely absent: never turn an unsupported scientific number into
-            # an automatic exemption. Keep it unmatched so numeric_audit fails and
-            # result.human_review requires correction or an explicit user-approved exemption.
-            flagged.append({"slide": sidx, "field": miss.get("field"), "token": token, "text": _field_text(slide, miss.get("field"))})
-            progress = True
-        if not progress:
-            break
+                for unit in ctx["index"].get("units", []):
+                    match = loose.search(str(unit.get("text") or ""))
+                    if match and re.search(r"\s", match.group(0)):
+                        candidates.append(candidate(unit, "pdf_spaced_digits_unverified"))
+                if candidates:
+                    reason = "pdf_spacing_and_semantics_unresolved"
+
+        base = {
+            "slide": sidx,
+            "field": miss.get("field"),
+            "token": token,
+            "text": _field_text(slide, miss.get("field")),
+            "status": "unmatched",
+        }
+        flagged.append(dict(base, reason=reason))
+        if candidates:
+            suggestion = dict(
+                base,
+                candidates=candidates,
+                reason=reason,
+                action="Review subject/metric/dataset/method/conditions/unit; set this field's source explicitly in deck.json and rerun. No evidence or exemption was attached.",
+            )
+            suggestions.append(suggestion)
+            if reason == "pdf_spacing_and_semantics_unresolved":
+                spaced.append(suggestion)
+
+    plan["number_evidence_suggestions"] = suggestions
     return resolved, spaced, flagged
 
 
@@ -1465,6 +1614,55 @@ def load_ctx(work_dir: Path) -> dict[str, Any]:
         "starting_profile": read_json(work_dir / "starting_deck_struct_profile.json"),
         "work_dir": str(work_dir),
     }
+
+
+def write_delivery_state(
+    work_dir: Path,
+    output_dir: Path,
+    brief: dict[str, Any],
+    final_plan: dict[str, Any],
+    validation_report: dict[str, Any],
+    render_report: dict[str, Any],
+    built: dict[str, Any],
+    fingerprint: dict[str, Any],
+) -> dict[str, Any]:
+    """Persist everything review needs; no in-memory PPTX/deck object is required."""
+    pptx = output_dir / "presentation.pptx"
+    montage = output_dir / "preview" / "montage.png"
+    record = built.get("version_record") or {}
+    delivery = {
+        "schema": "delivery-state/v1",
+        "saved_at": now_iso(),
+        "case_id": brief.get("case_id"),
+        "brief": brief,
+        "plan": final_plan,
+        "validation_report": validation_report,
+        "render_report": render_report,
+        "paths": {
+            "work_dir": pairing.normalized_path(work_dir),
+            "output_dir": pairing.normalized_path(output_dir),
+            "pptx": pairing.normalized_path(pptx),
+            "montage": pairing.normalized_path(montage),
+        },
+        "build": {
+            "version": record.get("version"),
+            "pptx_path": built.get("pptx_path"),
+            "pptx_sha256": sha256_file(pptx),
+            "montage_sha256": sha256_file(montage),
+            "slide_count": built.get("slide_count"),
+            "built_at": built.get("built_at"),
+            "mode": built.get("mode"),
+            "input_fingerprint": fingerprint["sha256"],
+            "input_fingerprint_detail": fingerprint["payload"],
+        },
+        "review_contract": {
+            "default_record": str(work_dir / "visual-review.json"),
+            "template": str(work_dir / "visual-review.template.json"),
+            "review_does_not": ["rewrite presentation.pptx", "export/render PDF or PNG", "create a version or change record"],
+        },
+    }
+    write_json(work_dir / "delivery_state.json", delivery)
+    return delivery
 
 
 def _run_build(brief, plan, ctx, work_dir: Path, output_dir: Path, label: str, reason: str) -> dict[str, Any]:
@@ -1520,6 +1718,14 @@ def write_failed_result(output_dir: Path, brief: dict[str, Any], reason: str, pp
 
 def cmd_build(args) -> int:
     input_dir, work_dir, output_dir = resolve_paths(args)
+    # Pairing and version storage are read-only preflights.  A mismatch returns
+    # before auto-inspect, timers, plan files, result files or snapshots can write.
+    try:
+        pairing.ensure_pairing(work_dir, output_dir, pairing.case_id_for_build(input_dir, work_dir), create=True)
+        versioning.validate_version_storage(work_dir, output_dir)
+    except (pairing.PairingError, versioning.VersionStorageError) as exc:
+        print(f"ERROR [{exc.code}]: {exc}")
+        return 2
     if not (work_dir / "case_brief.json").is_file() or not (work_dir / "evidence_index.json").is_file():
         rc = cmd_inspect(argparse.Namespace(input=str(input_dir), work=str(work_dir), output=str(output_dir), mode=None, slides=None, template=None, starting_deck=None))
         if rc != 0:
@@ -1552,10 +1758,40 @@ def cmd_build(args) -> int:
         print(f"ERROR: could not convert deck.json: {type(exc).__name__}: {exc}\n{DECK_HINT}")
         return 2
     resolved, spaced, flagged = auto_resolve_numbers(plan, conv, ctx)
+    suggestions = list(plan.get("number_evidence_suggestions") or [])
     report = planlib.validate_plan(plan, ctx["index"], ctx["figs"], brief, ctx["template_profile"], ctx["starting_profile"])
-    write_json(work_dir / "plan_validation.json", report)
-    write_json(work_dir / "slide_plan.json", plan)
-    write_json(work_dir / "deck_conversion.json", {"report": rep, "numbers_resolved": resolved, "numbers_spaced_pdf": spaced, "numbers_flagged": flagged, "validation_errors": len(report["errors"]), "validation_warnings": len(report["warnings"])})
+    conversion_fingerprint = pairing.plan_fingerprint(plan)
+    fingerprint = pairing.build_fingerprint(
+        deck_path=deck_path,
+        brief=brief,
+        evidence_index=ctx["index"],
+        figure_index=ctx["figs"],
+        script_dir=SCRIPT_DIR,
+        pdf_source=getattr(args, "pdf_source", None),
+        plan_sha256=conversion_fingerprint,
+    )
+    existing_delivery = read_json(work_dir / "delivery_state.json", default=None)
+    force_rebuild = bool(getattr(args, "rebuild", False))
+    noop = False
+    if not force_rebuild and pairing.stored_fingerprint(existing_delivery) == fingerprint["sha256"]:
+        eligible, state_problems = pairing.noop_eligibility(
+            existing_delivery,
+            fingerprint=fingerprint["sha256"],
+            brief=brief,
+            work_dir=work_dir,
+            output_dir=output_dir,
+        )
+        if not eligible:
+            print(f"ERROR [{pairing.NOOP_STATE_CODE}]: unchanged inputs were found, but the saved delivery is incomplete or inconsistent; no old result was reused and no files were changed:")
+            for problem in state_problems:
+                print(f"  - {problem}")
+            print("REPAIR: inspect/restore the saved artifacts, or explicitly run `build --rebuild` to render a new version. Pairing errors are not bypassed.")
+            return 3
+        noop = True
+    if not noop:
+        write_json(work_dir / "plan_validation.json", report)
+        write_json(work_dir / "slide_plan.json", plan)
+        write_json(work_dir / "deck_conversion.json", {"report": rep, "numbers_resolved": resolved, "number_evidence_suggestions": suggestions, "numbers_spaced_pdf": spaced, "numbers_flagged": flagged, "validation_errors": len(report["errors"]), "validation_warnings": len(report["warnings"])})
     stdout_utf8()
     print(f"deck.json → {len(plan['slides'])} slides (mode={plan['mode']}, language={plan.get('language')}) in {time.time() - t0:.1f}s")
     for k, label in (("auto_cover", "added a cover slide from material.json"), ("auto_dropped", "dropped low-information slides to meet the slide count"), ("auto_added", "added slides to reach the requested count")):
@@ -1584,11 +1820,14 @@ def cmd_build(args) -> int:
     if rep.get("unknown_figures"):
         print(f"  ⚠ unknown figure/table id(s): {[u.get('figure') or u.get('table') for u in rep['unknown_figures']]} — use ids from brief.md")
     if resolved:
-        print(f"  evidence auto-resolved for {len(resolved)} number(s): " + "; ".join(f"s{r['slide']} {r['token']}→{r['locator']}" for r in resolved[:6]))
+        # Reserved for future explicit-model resolutions; auto_resolve_numbers never fills it.
+        print(f"  explicit numeric evidence resolutions recorded: {len(resolved)}")
+    if suggestions:
+        print(f"  ⚠ {len(suggestions)} unmatched number(s) have candidate evidence only (no attach/exemption): " + "; ".join(f"s{s_['slide']} '{s_['token']}'→{s_['candidates'][0]['locator']}" for s_ in suggestions[:6] if s_.get("candidates")))
     if spaced:
-        print(f"  {len(spaced)} number(s) present in the PDF only as spaced digits (exempted with locator): " + "; ".join(f"s{s_['slide']} '{s_['token']}'→{s_['locator']}" for s_ in spaced[:4]))
+        print(f"  ⚠ {len(spaced)} PDF-spaced digit candidate(s) remain unmatched pending source review")
     if flagged:
-        print(f"  ⚠ {len(flagged)} number(s) NOT found anywhere in the sources (verify or remove): " + "; ".join(f"s{f['slide']} '{f['token']}'" for f in flagged[:6]))
+        print(f"  ⚠ {len(flagged)} unmatched number(s) require correction or an explicit source review: " + "; ".join(f"s{f['slide']} '{f['token']}'" for f in flagged[:6]))
     crs = plan.get("change_requests") or []
     if crs:
         by = {}
@@ -1604,53 +1843,104 @@ def cmd_build(args) -> int:
     if len(report["warnings"]) > 8:
         print(f"    ... {len(report['warnings']) - 8} more warnings in work/plan_validation.json")
 
-    label = getattr(args, "label", None) or ("v" + str(len(versioning.load_versions(work_dir).get("items", [])) + 1))
+    label = getattr(args, "label", None) or ("v" + str(len(versioning.load_versions(output_dir).get("items", [])) + 1))
     reason = getattr(args, "reason", None) or ""
-    try:
-        built = _run_build(brief, plan, ctx, work_dir, output_dir, label=label, reason=reason)
-    except Exception as exc:
-        print(f"BUILD FAILED: {type(exc).__name__}: {exc}")
-        import traceback
-        traceback.print_exc()
-        write_failed_result(output_dir, brief, f"build failed: {type(exc).__name__}: {str(exc)[:300]}", (output_dir / "presentation.pptx").is_file())
-        return 3
-    rec = built["version_record"]
-    print(f"build: {built['pptx_path']} — {built['slide_count']} slides, version {rec['version']} ({time.time() - t0:.1f}s)")
-    write_post_build_result(output_dir, brief, "preliminary result after build; export/finalize have not completed yet")
-    budget = float(os.environ.get("SLIDESKILL_BUDGET_SECONDS") or 900)
-    if budget and (time.time() - t0) > max(60.0, budget - 90.0):
-        print(f"budget guard: {time.time() - t0:.0f}s elapsed of {budget:.0f}s — skipping export; finalize records the missing PDF")
+    if noop:
+        # The freshly converted plan/report above prove the inputs still resolve.
+        # The saved final plan is the exact plan bound to the existing PPTX (and
+        # includes adapt's effective retained-slide mapping); final checks rerun
+        # against current bytes and the current visual-review record below.
+        delivery = existing_delivery
+        final_plan = planlib.normalise_plan(delivery["plan"], brief)
+        render_for_finalize = delivery.get("render_report") or {}
+        print(f"no-op: unchanged input fingerprint {fingerprint['sha256'][:12]}…; keeping PPTX/render/version {delivery['build'].get('version')} and change rounds; running fresh final checks")
     else:
-        with timer(work_dir, "export"):
-            export_report = render.export_and_render(Path(built["pptx_path"]), output_dir, work_dir, pdf_source=getattr(args, "pdf_source", None))
-        add_exceptions(work_dir, export_report.get("exceptions"))
-        exp = export_report.get("export", {})
-        if exp.get("ok"):
-            pdf = export_report.get("pdf", {})
-            prev = export_report.get("previews", {})
-            print(f"export: {exp.get('pdf_path')} ({exp.get('engine')}) — {pdf.get('page_count')} pages, {len(pdf.get('fonts') or [])} fonts, previews {prev.get('count')} + montage {'✓' if prev.get('montage') else '✗'}")
+        try:
+            built = _run_build(brief, plan, ctx, work_dir, output_dir, label=label, reason=reason)
+        except Exception as exc:
+            print(f"BUILD FAILED: {type(exc).__name__}: {exc}")
+            import traceback
+            traceback.print_exc()
+            write_failed_result(output_dir, brief, f"build failed: {type(exc).__name__}: {str(exc)[:300]}", (output_dir / "presentation.pptx").is_file())
+            return 3
+        rec = built["version_record"]
+        print(f"build: {built['pptx_path']} — {built['slide_count']} slides, version {rec['version']} ({time.time() - t0:.1f}s)")
+        write_post_build_result(output_dir, brief, "preliminary result after build; export/finalize have not completed yet")
+        budget = float(os.environ.get("SLIDESKILL_BUDGET_SECONDS") or 900)
+        if budget and (time.time() - t0) > max(60.0, budget - 90.0):
+            print(f"budget guard: {time.time() - t0:.0f}s elapsed of {budget:.0f}s — skipping export; finalize records the missing PDF")
         else:
-            print("export FAILED (recorded; result will be partial):")
-            for e in exp.get("exceptions", [])[:4]:
-                print(f"  - [{e.get('severity')}] {e.get('code')}: {_short(e.get('message'), 160)}")
-    plan_for_finalize = plan
-    if plan["mode"] == "adapt":
-        pb = read_json(work_dir / "plan_built.json")
-        if isinstance(pb, dict) and pb.get("slides"):
-            plan_for_finalize = pb
+            with timer(work_dir, "export"):
+                export_report = render.export_and_render(Path(built["pptx_path"]), output_dir, work_dir, pdf_source=getattr(args, "pdf_source", None))
+            add_exceptions(work_dir, export_report.get("exceptions"))
+            exp = export_report.get("export", {})
+            if exp.get("ok"):
+                pdf = export_report.get("pdf", {})
+                prev = export_report.get("previews", {})
+                print(f"export: {exp.get('pdf_path')} ({exp.get('engine')}) — {pdf.get('page_count')} pages, {len(pdf.get('fonts') or [])} fonts, previews {prev.get('count')} + montage {'✓' if prev.get('montage') else '✗'}")
+            else:
+                print("export FAILED (recorded; result will be partial):")
+                for e in exp.get("exceptions", [])[:4]:
+                    print(f"  - [{e.get('severity')}] {e.get('code')}: {_short(e.get('message'), 160)}")
+        plan_for_finalize = plan
+        if plan["mode"] == "adapt":
+            pb = read_json(work_dir / "plan_built.json")
+            if isinstance(pb, dict) and pb.get("slides"):
+                plan_for_finalize = pb
+        final_plan = planlib.normalise_plan(plan_for_finalize, brief)
+        render_for_finalize = read_json(work_dir / "render_report.json", default={}) or {}
+        # Adapt may register carried-over source images during construction.  Save
+        # the post-build context fingerprint so the immediately repeated build
+        # compares against the same actual inputs rather than restarting a version.
+        fingerprint = pairing.build_fingerprint(
+            deck_path=deck_path,
+            brief=brief,
+            evidence_index=ctx["index"],
+            figure_index=ctx["figs"],
+            script_dir=SCRIPT_DIR,
+            pdf_source=getattr(args, "pdf_source", None),
+            plan_sha256=conversion_fingerprint,
+        )
+        delivery = write_delivery_state(work_dir, output_dir, brief, final_plan, report, render_for_finalize, built, fingerprint)
+    invocation = "no-op" if noop else "build"
     with timer(work_dir, "finalize"):
         try:
-            result = finalize.run_finalize(brief, planlib.normalise_plan(plan_for_finalize, brief), work_dir, output_dir, validation_report=report, render_report=read_json(work_dir / "render_report.json"))
+            result = finalize.run_finalize(brief, final_plan, work_dir, output_dir, validation_report=report, render_report=render_for_finalize, invocation=invocation)
         except Exception as exc:
             print(f"ERROR: finalize crashed: {type(exc).__name__}: {exc}")
+            if noop:
+                print("No previous result was accepted as a fresh check. Repair the saved-state/check error, rerun the no-op, or explicitly use --rebuild.")
+                return 3
             result = write_post_build_result(output_dir, brief, f"finalize crashed: {type(exc).__name__}: {exc}")
+    delivery["finalized"] = {
+        "generated_at": result.get("generated_at"),
+        "status": result.get("status"),
+        "mechanical_status": result.get("mechanical_status"),
+        "visual_status": (result.get("visual_review") or {}).get("status"),
+        "visual_reason_code": (result.get("visual_review") or {}).get("reason_code"),
+        "pptx_sha256": sha256_file(output_dir / "presentation.pptx"),
+        "montage_sha256": sha256_file(output_dir / "preview" / "montage.png"),
+    }
+    if noop:
+        delivery["validation_report"] = report
+        delivery["last_noop"] = {
+            "finalized_at": result.get("generated_at"),
+            "input_fingerprint": fingerprint["sha256"],
+            "fresh_final_checks": True,
+            "pptx_rewritten": False,
+            "render_rewritten": False,
+            "version_created": False,
+            "change_round_created": False,
+        }
+    write_json(work_dir / "delivery_state.json", delivery)
     state = load_state(work_dir)
     state["result_status"] = result.get("status")
     state["result_generated_at"] = result.get("generated_at")
     save_state(work_dir, state)
-    fix_rollback_hints(work_dir, output_dir)
+    if not noop:
+        fix_rollback_hints(work_dir, output_dir)
     comp = result.get("compliance_checks", {})
-    print(f"finalize: status={result.get('status')}" + (f" — {_short(result.get('status_reason'), 160)}" if result.get("status") != "ok" else " — all hard checks pass"))
+    print(f"finalize: status={result.get('status')} mechanical_status={result.get('mechanical_status')} visual_review={(result.get('visual_review') or {}).get('status')}" + (f" — {_short(result.get('status_reason'), 220)}" if result.get("status") != "ok" else " — mechanical and visual checks accepted"))
     print(f"  compliance: {comp.get('overall')} {comp.get('summary')}")
     for c in comp.get("checks", []):
         if c.get("status") in {"fail", "warn"}:
@@ -1660,7 +1950,88 @@ def cmd_build(args) -> int:
         print(f"  human review: unmatched={hr.get('unmatched_numbers')} exempted={[x.get('token') if isinstance(x, dict) else x for x in (hr.get('exempted_numbers') or [])][:8]}")
     print(f"  deliverables: {output_dir / 'presentation.pptx'}, presentation.pdf, preview/montage.png, result.json, claim_source_map.json")
     print(f"  total: {time.time() - t0:.1f}s")
-    print("NEXT: if you can view images, look at preview/montage.png (and 1–2 slide PNGs). To revise: edit deck.json and run `ppt.py build` again. Otherwise deliver.")
+    vr = result.get("visual_review") or {}
+    if vr.get("reason_code") == "VISUAL_REVIEW_PENDING":
+        print("NEXT: VISUAL_REVIEW_PENDING is a normal intermediate state. Look at preview/montage.png and slide PNGs, fill work/visual-review.json from visual-review.template.json, then run `ppt.py review`.")
+    elif vr.get("reason_code") == "VISUAL_REVIEW_UNAVAILABLE":
+        print("NEXT: visual inspection was explicitly unavailable; retain partial unless an image-capable reviewer can inspect every page.")
+    elif result.get("status") == "partial":
+        print("NEXT: resolve the reported mechanical/visual issues; revise deck.json and build only when artifact changes are needed.")
+    else:
+        print("NEXT: mechanical checks and the explicit hash-bound visual review are complete.")
+    print("Do not hand-edit result.json or invent a visual pass. Unchanged `build` and `review` rerun final checks without rebuilding, rerendering, or adding a version; use `build --rebuild` only for an intentional forced render.")
+    return 0 if result.get("status") in {"ok", "partial"} else 1
+
+
+# ---------------------------------------------------------------------------
+# review: hash-bound visual decision + saved-state final checks (no build/render)
+# ---------------------------------------------------------------------------
+
+
+def cmd_review(args) -> int:
+    _input_dir, work_dir, output_dir = resolve_paths(args)
+    delivery_path = work_dir / "delivery_state.json"
+    delivery = read_json(delivery_path, default=None)
+    brief_for_case = delivery.get("brief") if isinstance(delivery, dict) else None
+    if not isinstance(brief_for_case, dict):
+        brief_for_case = read_json(work_dir / "case_brief.json", default={}) or {}
+    try:
+        pairing.ensure_pairing(work_dir, output_dir, brief_for_case.get("case_id"), create=False)
+        versioning.validate_version_storage(work_dir, output_dir)
+    except (pairing.PairingError, versioning.VersionStorageError) as exc:
+        print(f"ERROR [{exc.code}]: {exc}")
+        return 2
+    if not isinstance(delivery, dict) or not isinstance(delivery.get("brief"), dict) or not isinstance(delivery.get("plan"), dict):
+        print(f"ERROR: {delivery_path} is missing or invalid. Run `ppt.py build` first; review cannot recreate build state.")
+        return 2
+    review_path = Path(args.review) if getattr(args, "review", None) else work_dir / "visual-review.json"
+    if not review_path.is_absolute():
+        review_path = (Path.cwd() / review_path).resolve()
+    stdout_utf8()
+    print(f"review: reusing {delivery_path}; record={review_path}")
+    print("review: no PPTX write, PDF/PNG render, or version/change-record creation is performed")
+    with timer(work_dir, "review"):
+        try:
+            result = finalize.run_finalize(
+                delivery["brief"],
+                delivery["plan"],
+                work_dir,
+                output_dir,
+                validation_report=delivery.get("validation_report"),
+                render_report=delivery.get("render_report"),
+                review_path=review_path,
+                invocation="review",
+            )
+        except Exception as exc:
+            print(f"ERROR: review final checks crashed: {type(exc).__name__}: {exc}")
+            print("No visual approval was synthesized; fix the saved-state/check error and rerun review.")
+            return 3
+    vr = result.get("visual_review") or {}
+    state = load_state(work_dir)
+    state["result_status"] = result.get("status")
+    state["result_generated_at"] = result.get("generated_at")
+    state["last_review"] = {
+        "reviewed_at": now_iso(),
+        "record_path": str(review_path),
+        "record_sha256": sha256_file(review_path),
+        "status": vr.get("status"),
+        "reason_code": vr.get("reason_code"),
+        "root_status": result.get("status"),
+        "mechanical_status": result.get("mechanical_status"),
+        "pptx_sha256": sha256_file(output_dir / "presentation.pptx"),
+        "montage_sha256": sha256_file(output_dir / "preview" / "montage.png"),
+    }
+    save_state(work_dir, state)
+    print(f"review: root={result.get('status')} mechanical={result.get('mechanical_status')} visual={vr.get('status')} reason={vr.get('reason_code')}")
+    print(f"  {result.get('status_reason')}")
+    if vr.get("validation_errors"):
+        for item in vr["validation_errors"]:
+            print(f"  REJECT [{item.get('code')}] {item.get('message')}")
+    if vr.get("unresolved_errors"):
+        for item in vr["unresolved_errors"]:
+            print(f"  VISUAL ERROR slide={item.get('slide')} [{item.get('code')}] {item.get('message')}")
+    if vr.get("status") in {"pending", "invalid"}:
+        return 2
     return 0 if result.get("status") in {"ok", "partial"} else 1
 
 
@@ -1728,7 +2099,7 @@ def cmd_check_package(args) -> int:
 
 def main(argv: list[str] | None = None) -> int:
     stdout_utf8()
-    p = argparse.ArgumentParser(prog="ppt.py", description="weekly-skill: paper -> editable academic deck on your template (two commands).")
+    p = argparse.ArgumentParser(prog="ppt.py", description="weekly-skill: paper -> editable academic deck on your template (inspect, build, hash-bound visual review).")
     sub = p.add_subparsers(dest="cmd", required=True)
     pi = sub.add_parser("inspect", help="read /input, index the paper, write work/brief.md and print it")
     pi.add_argument("--input", help="input directory (default /input)")
@@ -1745,9 +2116,15 @@ def main(argv: list[str] | None = None) -> int:
     pb.add_argument("--work", help="work directory (default /app/work)")
     pb.add_argument("--output", help="output directory (default /app/output)")
     pb.add_argument("--label", help="version label (default vN)")
-    pb.add_argument("--reason", help="one-line reason for this build")
+    pb.add_argument("--reason", help="one-line annotation; by itself does not force a content version")
+    pb.add_argument("--rebuild", action="store_true", help="force PPTX rendering and a new version even when the complete input fingerprint is unchanged")
     pb.add_argument("--pdf-source", dest="pdf_source", help="adopt a PDF rendered by an external tool (e.g. the runtime's office-renderer) instead of LibreOffice")
     pb.set_defaults(func=cmd_build)
+    pr = sub.add_parser("review", help="re-run saved final checks with a hash-bound visual review; never rebuild or rerender")
+    pr.add_argument("--work", help="work directory (default /app/work)")
+    pr.add_argument("--output", help="output directory (default /app/output)")
+    pr.add_argument("--review", help="visual review JSON path (default work/visual-review.json)")
+    pr.set_defaults(func=cmd_review)
     pc = sub.add_parser("check-package", help="lint this skill package against the submission limits")
     pc.add_argument("--dir", help="package root (default: this skill)")
     pc.set_defaults(func=cmd_check_package)

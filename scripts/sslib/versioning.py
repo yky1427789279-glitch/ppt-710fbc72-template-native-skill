@@ -281,6 +281,164 @@ def _next_version_number(items: list[dict[str, Any]]) -> int:
     return best + 1
 
 
+class VersionStorageError(ValueError):
+    """Version/index divergence must be repaired explicitly, never auto-cleaned."""
+
+    def __init__(self, message: str, *, code: str = "VERSION_SNAPSHOT_MISMATCH"):
+        super().__init__(message)
+        self.code = code
+
+
+def _snapshot_rel(item: dict[str, Any], out: Path) -> str:
+    raw = str(item.get("pptx_rel") or "").replace("\\", "/")
+    if not raw and item.get("pptx_path"):
+        try:
+            raw = Path(str(item["pptx_path"])).resolve().relative_to(out.resolve()).as_posix()
+        except Exception:
+            raw = ""
+    path = Path(raw)
+    if not raw or path.is_absolute() or ".." in path.parts or not raw.startswith("versions/") or not raw.lower().endswith(".pptx"):
+        raise VersionStorageError(
+            f"indexed version {item.get('version')!r} has an invalid snapshot path: {raw!r}",
+            code="VERSION_INDEX_MISMATCH",
+        )
+    return raw
+
+
+def indexed_snapshot_rels(versions: dict[str, Any], output_dir: str | Path) -> set[str]:
+    """Return normalized indexed PPTX paths for the deliverables allow-list."""
+    out = Path(output_dir)
+    return {_snapshot_rel(item, out) for item in versions.get("items", []) if isinstance(item, dict)}
+
+
+def _version_json_rel(item: dict[str, Any], field: str) -> str:
+    raw = str(item.get(field) or "").replace("\\", "/")
+    # diff_file historically points at work/diffs; its delivered counterpart uses
+    # the same basename under output/versions.
+    if field == "diff_file" and raw.startswith("diffs/"):
+        raw = "versions/" + Path(raw).name
+    path = Path(raw)
+    if not raw or path.is_absolute() or ".." in path.parts or not raw.startswith("versions/") or not raw.lower().endswith(".json"):
+        raise VersionStorageError(
+            f"indexed version {item.get('version')!r} has invalid {field}: {raw!r}",
+            code="VERSION_INDEX_MISMATCH",
+        )
+    return raw
+
+
+def indexed_version_artifact_rels(versions: dict[str, Any], output_dir: str | Path) -> set[str]:
+    """All deliverable version artifacts: PPTX, plan snapshot and page diff."""
+    out = Path(output_dir)
+    indexed: set[str] = set()
+    for item in versions.get("items", []):
+        if not isinstance(item, dict):
+            continue
+        indexed.add(_snapshot_rel(item, out))
+        indexed.add(_version_json_rel(item, "plan_file"))
+        indexed.add(_version_json_rel(item, "diff_file"))
+    return indexed
+
+
+def validate_version_storage(work_dir: str | Path, output_dir: str | Path) -> dict[str, Any]:
+    """Reject split indexes, missing snapshots and unindexed output snapshots.
+
+    This is a read-only preflight.  In particular, an unexpected v1 PPTX in an old
+    output is never silently ignored or deleted; the user must choose a clean pair
+    or repair the index explicitly.
+    """
+    work = Path(work_dir)
+    out = Path(output_dir)
+    work_versions_path = work / "versions.json"
+    out_versions_path = out / "versions.json"
+    work_versions = read_json(work_versions_path, default=None)
+    out_versions = read_json(out_versions_path, default=None)
+    if (work_versions_path.exists() and work_versions is None) or (out_versions_path.exists() and out_versions is None):
+        raise VersionStorageError("versions.json exists but is unreadable or JSON null", code="VERSION_INDEX_MISMATCH")
+    if (work_versions is None) != (out_versions is None):
+        raise VersionStorageError(
+            "versions.json exists on only one side of the work/output pair",
+            code="VERSION_INDEX_MISMATCH",
+        )
+    if work_versions is not None and (not isinstance(work_versions, dict) or not isinstance(out_versions, dict)):
+        raise VersionStorageError("versions.json must be a JSON object on both sides", code="VERSION_INDEX_MISMATCH")
+    if work_versions is not None and work_versions != out_versions:
+        raise VersionStorageError(
+            "work/output versions.json files differ; refusing to choose one history or clean snapshots automatically",
+            code="VERSION_INDEX_MISMATCH",
+        )
+    versions = out_versions if isinstance(out_versions, dict) else {"schema": "versions/v1", "current": None, "items": []}
+    if not isinstance(versions.get("items"), list):
+        raise VersionStorageError("versions.json items must be a list", code="VERSION_INDEX_MISMATCH")
+
+    indexed: set[str] = set()
+    seen_versions: set[str] = set()
+    for item in versions["items"]:
+        if not isinstance(item, dict):
+            raise VersionStorageError("every versions.json item must be an object", code="VERSION_INDEX_MISMATCH")
+        version = str(item.get("version") or "")
+        if not version or version in seen_versions:
+            raise VersionStorageError(f"missing or duplicate version id: {version!r}", code="VERSION_INDEX_MISMATCH")
+        seen_versions.add(version)
+        rel = _snapshot_rel(item, out)
+        if rel in indexed:
+            raise VersionStorageError(f"multiple versions index the same snapshot: {rel}", code="VERSION_INDEX_MISMATCH")
+        indexed.add(rel)
+        snapshot = out / rel
+        if not snapshot.is_file():
+            raise VersionStorageError(f"indexed snapshot is missing: {rel}", code="VERSION_SNAPSHOT_MISSING")
+        expected = item.get("pptx_sha256")
+        actual = sha256_file(snapshot)
+        if expected and actual != expected:
+            raise VersionStorageError(
+                f"indexed snapshot hash differs for {rel}: index={expected}, actual={actual}",
+                code="VERSION_SNAPSHOT_MISMATCH",
+            )
+        for field in ("plan_file", "diff_file"):
+            auxiliary_rel = _version_json_rel(item, field)
+            auxiliary = out / auxiliary_rel
+            if not auxiliary.is_file():
+                raise VersionStorageError(f"indexed version artifact is missing: {auxiliary_rel}", code="VERSION_SNAPSHOT_MISSING")
+            if field == "plan_file" and item.get("plan_sha256") and sha256_file(auxiliary) != item.get("plan_sha256"):
+                raise VersionStorageError(f"indexed plan snapshot hash differs: {auxiliary_rel}", code="VERSION_SNAPSHOT_MISMATCH")
+    if versions["items"] and versions.get("current") not in seen_versions:
+        raise VersionStorageError("versions.json current does not identify an indexed item", code="VERSION_INDEX_MISMATCH")
+
+    version_dir = out / "versions"
+    actual = {
+        path.relative_to(out).as_posix()
+        for path in version_dir.rglob("*")
+        if path.is_file()
+    } if version_dir.is_dir() else set()
+    indexed_artifacts = indexed_version_artifact_rels(versions, out)
+    orphans = sorted(actual - indexed_artifacts)
+    if orphans:
+        raise VersionStorageError(
+            "unindexed version snapshot/artifact(s) in output/versions: " + ", ".join(orphans)
+            + "; refusing delivery instead of listing or deleting orphans",
+            code="ORPHAN_VERSION_SNAPSHOT",
+        )
+
+    work_changes_path = work / "change_records.json"
+    out_changes_path = out / "change_records.json"
+    work_changes = read_json(work_changes_path, default=None)
+    out_changes = read_json(out_changes_path, default=None)
+    if (work_changes_path.exists() and work_changes is None) or (out_changes_path.exists() and out_changes is None):
+        raise VersionStorageError("change_records.json exists but is unreadable or JSON null", code="CHANGE_RECORD_INDEX_MISMATCH")
+    if (work_changes is None) != (out_changes is None):
+        raise VersionStorageError(
+            "change_records.json exists on only one side of the work/output pair",
+            code="CHANGE_RECORD_INDEX_MISMATCH",
+        )
+    if work_changes is not None and (not isinstance(work_changes, dict) or not isinstance(out_changes, dict)):
+        raise VersionStorageError("change_records.json must be a JSON object on both sides", code="CHANGE_RECORD_INDEX_MISMATCH")
+    if work_changes is not None and work_changes != out_changes:
+        raise VersionStorageError(
+            "work/output change_records.json files differ; refusing to select or merge a history",
+            code="CHANGE_RECORD_INDEX_MISMATCH",
+        )
+    return versions
+
+
 def record_build(
     output_dir: str | Path,
     work_dir: str | Path,
@@ -295,7 +453,10 @@ def record_build(
     work = Path(work_dir)
     out.mkdir(parents=True, exist_ok=True)
     (out / "versions").mkdir(parents=True, exist_ok=True)
-    versions = load_versions(work)
+    # The snapshot directory and its authoritative index live together in output.
+    # cmd_build has already required equal mirrors; reading output here prevents a
+    # fresh work directory from restarting v1 against an older output history.
+    versions = load_versions(out)
     n = _next_version_number(versions["items"])
     version = f"v{n}"
     prev_item = None
@@ -361,8 +522,8 @@ def record_build(
     write_json(work / "versions.json", versions)
     write_json(out / "versions.json", versions)
 
-    # change record
-    records = load_change_records(work)
+    # change record (output is authoritative for the same pairing reason).
+    records = load_change_records(out)
     round_no = len(records["rounds"]) + 1
     what_changed = []
     for ev in build_result.get("slide_events", []):

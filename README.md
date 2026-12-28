@@ -2,6 +2,8 @@
 
 A text-only Skill for `ppt-710fbc72`「学术 PPT 模板与格式适配」. It builds, edits, or adapts an editable academic presentation from `/input` while preserving the supplied template and maintaining page-level scientific provenance.
 
+Current finalized candidate: **2.0.0 (2026-12-29)**. Validation evidence is synthetic/local only, not an official Harness score.
+
 The model reads the paper and writes one `work/deck.json`; deterministic Python handles source indexing, template/master/layout inheritance, native placeholders, figure/table layout, evidence mapping, numeric audit, PDF rendering, and final compliance.
 
 ## Runtime contract
@@ -11,7 +13,7 @@ The evaluator installs this directory at `/skills/weekly-skill`.
 - Inputs: `/input/case.json`, `/input/task.md`, `material.json`, `artifacts/slide-workorder.json`, resources, target template, and a starting deck when required.
 - Working directory: `/app/work`.
 - Final artifacts: `/app/output`.
-- `result.json` retains the original output-contract fields and records status, sources, uncertainty, exceptions, and changes.
+- `result.json` retains the original output-contract fields and records status, sources, uncertainty, exceptions, and changes. It additionally separates `mechanical_status` from the hash-bound `visual_review` record/state.
 
 ## Quick start
 
@@ -20,16 +22,40 @@ Run from `/app`:
 ```bash
 python3 /skills/weekly-skill/scripts/ppt.py inspect
 # Read work/reading_pack.md and the relevant pages in work/paper.txt.
+# Before planning, actually view work/layout-gallery.png when available.
+# It is a structural wireframe, NOT an Office render/template visual preview.
 # Write work/deck.json using SKILL.md and references/deck-schema.md.
 python3 /skills/weekly-skill/scripts/ppt.py build
+# Actually open output/preview/montage.png and any pages needing closer inspection.
+# Copy work/visual-review.template.json to work/visual-review.json and fill the real review.
+python3 /skills/weekly-skill/scripts/ppt.py review
 ```
+
+A mechanically clean build normally pauses at `status: partial`, `mechanical_status: ok`, `VISUAL_REVIEW_PENDING`; this is expected, not a reason to fabricate a pass or rebuild without changes. `review` reuses `work/delivery_state.json`, recalculates necessary final checks/result from the saved build state and current hashes, and never rebuilds the PPTX, rerenders, or creates a version. Use an honest `status: unavailable` plus `reason` when no image-capable reviewer exists; that path remains partial.
 
 For local fixtures, equivalent explicit arguments are available:
 
 ```bash
 python3 scripts/ppt.py inspect --input CASE_DIR --work WORK_DIR --output OUTPUT_DIR
 python3 scripts/ppt.py build --input CASE_DIR --deck PLAN_JSON --work WORK_DIR --output OUTPUT_DIR
+# After real montage inspection and filling WORK_DIR/visual-review.json:
+python3 scripts/ppt.py review --work WORK_DIR --output OUTPUT_DIR
+# Optional alternate record: python3 scripts/ppt.py review --work WORK_DIR --output OUTPUT_DIR --review REVIEW_JSON
+# Force a real rerender/version only when the unchanged-build no-op is not intended:
+python3 scripts/ppt.py build --input CASE_DIR --deck PLAN_JSON --work WORK_DIR --output OUTPUT_DIR --rebuild
 ```
+
+## One work/output pair per case
+
+Use sibling directories dedicated to one case: `/app/work` for mutable state and `/app/output` for delivered artifacts (or matching `WORK_DIR` and `OUTPUT_DIR` locally). Do not point a new work directory at an old output, or an old work directory at a new output. `inspect`/`build` establish a random pairing for a new, history-free pair; both directories contain `work_output_binding.json` with the same `pairing_id`, `case_id`, and normalized absolute `work_dir`/`output_dir` paths.
+
+Every `build` and `review` validates both binding files and the version/snapshot indexes **before its first write**. A missing, one-sided, malformed, wrong-path, or wrong-case binding fails with `WORK_OUTPUT_MISMATCH`; no result or artifact is written to make the combination fit. An unbound legacy directory with generated history is never silently adopted. Keep its files intact and choose a new empty work/output pair, or keep only one side and choose a new empty counterpart. `--rebuild` does not override a pairing error. Split version indexes, missing indexed snapshots, and unindexed PPTX/plan/diff files under `output/versions/` are likewise rejected rather than automatically merged, listed as valid deliverables, or deleted.
+
+## Unchanged build = safe no-op/re-finalize
+
+When the plan bytes, code, current evidence/figure context, template and starting-deck bytes, source assets, and artifact-affecting render configuration are unchanged, a repeated `build` with a complete `delivery_state.json` and matching current artifacts does **not** rewrite the PPTX/PDF/PNGs and does **not** add a version, diff, or change round. `--label` and `--reason` are annotations only and cannot force a content version by themselves. The version index is authoritative in the same `output` directory as its snapshots and mirrored to `work`.
+
+The no-op is not a cached success: it reopens the current PPTX, reruns final mechanical checks, regenerates the result/report records, and reads the current `work/visual-review.json`. A review created after the previous build therefore takes effect without rendering again. Missing review remains `VISUAL_REVIEW_PENDING`/partial; a valid all-page pass can become `ok` only when mechanical checks also pass. If a matching fingerprint is found but the saved delivery/artifact state is incomplete, the command fails with `DELIVERY_STATE_INCOMPLETE` instead of trusting an old result; repair the state or explicitly use `build --rebuild` to render a new version. `review` retains its stricter invariant: it never rewrites PPTX/PDF/PNGs or creates a version/change round.
 
 ## Modes
 
@@ -44,6 +70,7 @@ Unmentioned edit/adapt slides remain in source order by default. Explicitly remo
 ## Main capabilities
 
 - Global layout enumeration across multiple masters; exact name, global index, and `M<n>:name` selectors.
+- `work/layout-gallery.png`: an inspect-time structural wireframe with actual slide/placeholder geometry, global selectors, master identity and profiled theme colours; `work/layout-gallery.json` records availability and fonts/pixel mapping. It is not an Office render, aesthetic score, final-slide preview, or scientific evidence.
 - Per-slide verification against the actual layout and master parts, recorded in `template_map.json`.
 - Aspect-fitted picture placeholders and independent multi-figure grids with per-image captions, source evidence, and final hash checks.
 - Editable native tables, method/conclusion cards, claim bands, callouts, and clean newly generated speaker notes.
@@ -62,11 +89,30 @@ Unmentioned edit/adapt slides remain in source order by default. Explicitly remo
 - `result.json`, `claim_source_map.json`, `plan.json`;
 - `template_map.json`, `change_records.json`, `time_record.json`, and version records.
 
-A clean preview is not sufficient: inspect both `result.json` and `template_map.json`.
+A clean preview is not sufficient: inspect both `result.json` and `template_map.json`. Work also contains `visual-review.template.json` and `delivery_state.json` for the separate review stage. Both sides contain the matching `work_output_binding.json`; output's `deliverables` includes only indexed version PPTX snapshots.
+
+At inspect time, view `work/layout-gallery.png` before planning when `work/layout-gallery.json` reports `available`. The gallery is one layout-selection input; it does not require layout diversity or provide automatic aesthetic scoring. Final acceptance still depends on actual slide→layout→master/placeholder bindings in `template_map.json` and the exported montage/full-size previews. The gallery is never added to the formal PPTX or the result's scientific evidence. If Pillow or drawing fails, inspect prints and writes `gallery unavailable` with a reason while preserving the textual layout list and the rest of inspect.
+
+## Visual acceptance record
+
+The reviewer writes `work/visual-review.json` (or passes `--review PATH`) after actually viewing the current montage. Required fields are `pptx_sha256`, `montage_sha256`, `reviewer`, `status`, `reviewed_slides`, and `issues`.
+
+| Record | Mechanical checks | Root result |
+|---|---|---|
+| Missing | All pass | `partial`, `mechanical_status: ok`, `VISUAL_REVIEW_PENDING` |
+| `pass`, all actual pages, current hashes, no unresolved error | All pass | `ok`, `visual_review.status: pass` |
+| `issues` with an unresolved `error` | All pass | `partial`, `VISUAL_REVIEW_ISSUES_ERROR` |
+| `unavailable` with non-empty reason | All pass | `partial`, `VISUAL_REVIEW_UNAVAILABLE`; no pass claimed |
+| Stale hash, missing reviewer, malformed JSON, or missing-page `pass` | All pass | Rejected `VISUAL_REVIEW_INVALID`, root `partial`, non-zero review exit |
+| Any valid visual state | Any hard failure | Mechanical failure remains `partial` with its failed check IDs (or `failed` when no readable PPTX exists) |
+
+Issues use `{slide, severity: error|warning|info, code, message, resolved}`. For `pass`, all actual slide numbers must appear exactly once in `reviewed_slides`; unresolved errors are forbidden. `issues` with complete coverage and only non-errors can be non-blocking, while incomplete review remains partial. `unavailable` requires an honest `reason` and still binds both current hashes.
+
+The root `visual_review` includes the validated status, raw review record, current PPTX/montage hashes, actual and reviewed slide lists, normalized issues, and validation errors. `compliance_checks` remains the mechanical channel. Status reasons begin with `MECHANICAL_CHECKS_PASSED`/`MECHANICAL_CHECKS_FAILED`/`MECHANICAL_ARTIFACT_FAILED` and include the visual reason code. Neither command trusts a hand-edited prior `result.json`.
 
 ## Dependencies
 
-Python 3.10+ with `python-pptx`, PyMuPDF, Pillow, and PyYAML for package validation. LibreOffice (`soffice`) is required for PDF/PNG rendering. Without LibreOffice, the PPTX is still produced and missing export/previews are reported honestly.
+Python 3.10+ with `python-pptx`, PyMuPDF, Pillow, and PyYAML for package validation. LibreOffice (`soffice`) is required for PDF/PNG rendering. Without LibreOffice, the PPTX is still produced and missing export/previews are reported honestly. Inspect treats Pillow as optional for the new gallery: absence is recorded explicitly and does not block textual inspection (other image-dependent build/render capabilities retain their existing requirements).
 
 The submission itself contains only UTF-8 text: no PPTX/PDF fixtures, binary assets, credentials, symlinks, or prepared formal case answers.
 
@@ -75,8 +121,8 @@ The submission itself contains only UTF-8 text: no PPTX/PDF fixtures, binary ass
 ```text
 SKILL.md
 scripts/ppt.py
-scripts/sslib/                 core, intake, evidence, plan, deck,
-                               render, static_qa, versioning, finalize
+scripts/sslib/                 core, intake, layout_gallery, evidence, plan, deck,
+                               render, static_qa, pairing, versioning, visual_review, finalize
 references/deck-schema.md
 references/story-and-layout.md
 references/failure-playbook.md
@@ -89,9 +135,13 @@ manifest.json  GITHUB_URL.txt
 
 ```bash
 python3 scripts/ppt.py check-package
+# In the development `next/` layout, tests live beside (not inside) submission:
+python3 -m unittest discover -s ../tests -p "test_*.py" -v
+# Focused P2 tests:
+python3 -m unittest discover -s ../tests -p "test_p2_pairing_noop.py" -v
 ```
 
-This checks UTF-8 text-only constraints, file/count/size limits, YAML frontmatter, required submission sections, and referenced package files. It does not replace end-to-end fixture tests or visual review.
+The package check covers UTF-8 text-only constraints, file/count/size limits, YAML frontmatter, required submission sections, and credential-literal screening. Tests generate binary fixtures only in temporary directories or `next/regression`, never in `submission`. P2 coverage includes repeat no-op hash/version/change-round invariance, changed-deck versioning, both cross-pair combinations, legacy-history refusal, newly added review settlement, explicit `--rebuild`, and orphan-snapshot rejection. The opt-in real LibreOffice integration additionally performs build → no-op/new review → edit. None of these state/schema tests permits an automated visual-pass claim.
 
 ## Scope and limits
 

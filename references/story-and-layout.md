@@ -17,11 +17,11 @@ Assign the workorder's `instruction` number to the slide that actually satisfies
 
 ## 2. Page-level scientific expression
 
-**Titles state takeaways.** “Verification improves accuracy under the evaluated benchmark” carries more information than “Results”. Keep the dataset or configuration qualifier in the title, key, or callout when omitting it would broaden the claim.
+**Titles state takeaways.** “Verification improves accuracy under the evaluated benchmark” carries more information than “Results”. Keep the dataset or configuration qualifier in the title, key, or callout when omitting it would broaden the claim. Before rendering, remove all other content mentally and read the ordered titles as a **ghost deck**: they should reconstruct the research question, method, primary results, boundary, and conclusion without a generic section-label gap. A result exhibit also needs an interpretive key or note explaining why it matters; the title alone is not a substitute for reading the data.
 
 **The key band adds interpretation.** It should not repeat the title. Use it for the mechanism, comparison, or evidence condition that makes the title meaningful.
 
-**Bullets are concise evidence statements.** Normally use at most three, each tied to a locator. Avoid repeating the title and key. Move methodological detail and caveats that do not fit into speaker notes or another authorized page.
+**Bullets are concise evidence statements.** Normally use at most three, each tied to a locator. Avoid repeating the title and key. Move methodological detail and caveats that do not fit into speaker notes or another authorized page. Newly authored bullet text has a 14 pt autofit floor, titles a 20 pt floor, and native-table text a 10 pt floor; persistent overflow or an inherited smaller style must remain visible for review rather than being shrunk indefinitely.
 
 **Cards express parallel categories.** Use 2–4 titled cards for gaps, design choices, comparisons, or limitations. Method `steps` express ordered operations. Additional content becomes complete native bullets and is reported if crowded; it is not silently truncated.
 
@@ -56,7 +56,9 @@ Native tables are preferred for exact values and multi-column ablations. Keep un
 
 The supplied PPTX controls slide size, master, layout, theme, and placeholder inheritance. Prefer automatic layout selection. Use a global layout index or `M<n>:name` only when the inspected template justifies it.
 
-The renderer may move or resize slide-level placeholders to fit content, but it must not replace the master/theme or detach placeholders from the actual layout. Each final slide is checked against its own layout part, not merely the first master.
+Before planning, actually open `work/layout-gallery.png` when available. Its cards are **structural wireframes, not Office-rendered template slides**: they use the inspect profile's real slide/placeholder EMU geometry, global indices, master-qualified selectors and theme colours to make slot structure visible. Check `work/layout-gallery.json` for availability, exact labels and pixel-to-EMU mappings; if Pillow/drawing fails, use the textual profile and recorded reason instead. Treat the gallery as one content-fit selection input, not an automatic aesthetic score or a demand for meaningless layout diversity. It is a work artifact, never formal slide content or scientific evidence.
+
+The renderer may move or resize slide-level placeholders to fit content, but it must not replace the master/theme or detach placeholders from the actual layout. Each final slide is checked against its own layout part, not merely the first master. Gallery inspection does not replace verification of actual slide→layout→master relationships or the exported montage/full-size previews.
 
 Picture placeholders are resized to the aspect-fitted image rectangle before insertion. Filled picture and table placeholders must not be removed during empty-placeholder cleanup. Visible shapes with zero width or height are hard failures because inherited geometry can otherwise be lost during mutation.
 

@@ -25,13 +25,22 @@ A parseable plan is built even when advisory validation finds problems, so an ed
 | `slide_count_mismatch` / out of range | Effective retained/new/removed count violates the workorder | Change the actual page allocation; do not pad with empty slides. |
 | Unmatched source locator | Locator did not resolve to scientific evidence | Use `p.N`, `Fig. N`, `Table N`, `§N`, a filename, or a verbatim source quote. |
 | Unknown figure/table ID | ID absent from the inspected asset index | Use an ID from `brief.md`; do not invent an asset. |
-| Evidence auto-resolved | A number was found elsewhere in the scientific source | Prefer correcting the explicit locator; inspect the added source before delivery. |
-| `numeric_audit` unmatched number | Number absent from all scientific sources | Correct/remove it or deliver partial with human review. Generated plans/results are not evidence. |
-| `workorder_coverage` partial/fail | Instruction unmapped or inadequately addressed | Modify the named slide or record a specific applicable limitation. |
+| `CHART_UNSUPPORTED` / `chart_policy` fail | A slide contains a native PowerPoint `chart` payload, which the template-native renderer does not implement | Replace it with a registered original `figure` (still an image, with caption) or exact evidence-backed native `table` rows. Do not restore Studio, rename a picture as a native chart, or mark visual review passed to hide the mechanical failure. |
+| `plan.table_selection_invalid` | `row_indices`/`max_rows` is empty, malformed, duplicated, out of range, or conflicting | Select existing 1-based source data rows with one explicit method, or remove both selectors to require the full table. |
+| `number_evidence_suggestions` | One or more source units share the unmatched numeric token; each candidate has `evidence`, `locator`, and `quote`, but no citation was attached | Read the full context and compare subject, metric, method, dataset, conditions, and unit. Set the field's `source` explicitly only if the candidate supports the claim, then rerun. Do not attach the first token match mechanically. |
+| PDF-spaced digit suggestion | Extraction may have split the number, but neither exact numeric matching nor meaning is established | It remains `status: unmatched`; inspect the original PDF and use an explicit verified locator or correct the claim. The builder does not add `number_exemptions`. |
+| `numeric_audit` unmatched number | The token is absent from the explicitly cited evidence, even if candidates exist elsewhere | Correct/remove it, explicitly cite the semantically correct source and rerun, or deliver partial with human review. Generated plans/results are not evidence. `numbers_resolved` should remain empty for automatic processing. |
+| `workorder_coverage` fail with `mapped`/`missing` | No explicit model completion assessment exists; an instruction tag, page position, or keep/update/remove action is only mechanical routing | Inspect the named slide and write top-level `instructions`. For `applied`, include non-empty `how`/`note` and target `slides`; otherwise retain an honest `partial`/`not_applicable` with a reason. Required non-applied states make the root result partial. |
+| `workorder_coverage` fail with `partial`/`not_applicable` | The model explicitly recorded incomplete or inapplicable required work | Do not relabel it to obtain `ok`. Supply the missing work if supportable, or keep root `partial` and the instruction-specific reason in `unresolved`. |
+| `workorder_coverage` fail with incomplete `applied` | The record lacks explicit assessment provenance, a non-empty explanation, or target pages | Complete the model-authored `status`, `how`/`note`, and `slides`. Mechanical mapping text cannot substitute for the model's explanation. |
 | Locked-slide modification | Unauthorized edit | Make the entry `keep` or remove its changes. |
 | `title_generic`, `thin_slide`, `notes_short` | Weak academic/page-level expression | Write a takeaway, add necessary evidence, or write the actual talk track. |
 | `figure_caption_missing` / `figure_policy` warning | One or more planned images lacks a rendered caption | Add an independent source-backed caption to every figure object. |
 | Planned figure/table absent | Final artifact does not contain the requested exhibit | Fix the asset/layout and rebuild; do not accept a text-only substitute as completed. |
+| `TABLE_CELL_MISMATCH` / `TABLE_HEADER_CELL_MISMATCH` | A retained final native-table value differs from the planned registered/inline cell | Restore the exact source-backed value and rebuild. Finalize inspects the PPTX itself, so fixing only the plan or summary cannot pass. |
+| `TABLE_UNDECLARED_TRUNCATION` / `TABLE_ROWS_MISSING` | A full required table lost rows; no explicit excerpt authorizes the reduction | Restore all source data rows. If an excerpt is truly intended, declare `row_indices` (or explicit first-N `max_rows`) and rebuild so only those selected rows are compared. |
+| `TABLE_CAPTION_MISSING` / `TABLE_CAPTION_MISMATCH` | The planned table caption is absent or differs as a visible non-cell shape | Restore the caption independently of table-cell repair. Figure/table source captions remain subject to the existing edit/adapt preservation checks. |
+| Actual inline table but empty/missing summary | Final artifact and result accounting diverged | Rerun current build/finalize; do not hand-edit `tables=[]`. Current results use `inline-slide-N`, caption and row/column metadata in `content_map` and `slides[].table_summaries`. |
 
 ## Template and layout
 
@@ -55,12 +64,46 @@ A parseable plan is built even when advisory validation finds problems, so an ed
 | Removed slide reappears | Plan/retention logic conflict | Keep the explicit `remove` entry and verify the final source-slide mapping; it must report `srcN:removed`. |
 | Source contains figure and table | Current native layout supports one exhibit flow | Put them on separate authorized pages or retain partial with a specific review item; do not silently drop the table. |
 
+## Work/output pairing, no-op and forced rebuild
+
+Use one case-specific sibling pair (`/app/work` and `/app/output`, or matching local `WORK_DIR`/`OUTPUT_DIR`). Both sides carry the same `work_output_binding.json` with a random pairing ID, case ID and normalized absolute paths. Build/review check the binding and snapshot indexes before their first write. Never “repair” a mismatch by editing a binding to point at another directory.
+
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `WORK_OUTPUT_MISMATCH` | Binding is missing/one-sided/malformed, its absolute work/output path or `case_id` differs, or an unbound legacy directory contains generated history | The command has refused the combination before writing. Use a new empty work/output pair, or keep one side and select a new empty counterpart. Preserve old files; `--rebuild` does not bypass pairing. |
+| Repeated build adds an unexpected version | Raw plan/code/template/starting-deck/context/render configuration changed, or no complete fingerprinted delivery exists | Compare `delivery_state.build.input_fingerprint_detail` and the edited inputs. Annotation-only `--label`/`--reason` changes do not force content; an unchanged complete repeat should log `no-op`. |
+| `DELIVERY_STATE_INCOMPLETE` | The fingerprint matches, but current PPTX/PDF/preview, delivery state, result, version snapshot or plan snapshot is missing/inconsistent | No old result is accepted as a fresh check. Restore consistent artifacts, or deliberately run `build --rebuild` to create a fresh render/version. Do not fabricate `delivery_state.json`. |
+| `ORPHAN_VERSION_SNAPSHOT` | `output/versions/` contains a PPTX, plan snapshot or diff absent from the authoritative output version index | The file is preserved and excluded from valid delivery; do not auto-delete it or merely hide it in JSON. Choose a clean pair or explicitly reconcile the intended version history, then rerun. |
+| `VERSION_INDEX_MISMATCH`, `VERSION_SNAPSHOT_MISSING`, `VERSION_SNAPSHOT_MISMATCH` or `CHANGE_RECORD_INDEX_MISMATCH` | Work/output mirrors diverge, an indexed snapshot is absent, or bytes differ from the index | Stop and inspect both indexes/artifacts. The pipeline refuses to pick a side, merge histories, or clean snapshots automatically. |
+| Need a new render despite unchanged inputs | The safe unchanged-build path would otherwise keep the existing PPTX/PDF/PNGs and version | Run `build --rebuild`. This explicitly bypasses only no-op eligibility, never binding/index validation. |
+
+A no-op still executes final mechanical checks and evaluates the current visual-review record; it is not permission to reuse a cached `ok`. A newly supplied valid review can therefore settle after a no-op while artifact hashes, versions and change rounds remain unchanged. Missing review stays pending/partial; a valid pass becomes `ok` only if the fresh mechanical result is also clean.
+
+## Visual review and final status
+
+The required sequence is `inspect → build → view montage/write visual-review.json → review`. A mechanically clean build normally stops at `status: partial`, `mechanical_status: ok`, `VISUAL_REVIEW_PENDING`; this is a valid intermediate state, not a build failure. The montage/template hash and actual slide list must describe the current PPTX/render. Never hand-edit `result.json`, claim a page was viewed when it was not, or invent a reviewer.
+
+| Symptom / visual state | Meaning | Recovery |
+|---|---|---|
+| `VISUAL_REVIEW_PENDING` | No valid current review record was applied; mechanical checks may already be `ok` | Open `preview/montage.png` and needed slide PNGs. Copy `work/visual-review.template.json` to `work/visual-review.json`, fill the real review, then run `ppt.py review`. Rebuilding solely to clear this state is wrong. |
+| `VISUAL_REVIEW_STALE_PPTX_HASH` / `VISUAL_REVIEW_STALE_MONTAGE_HASH` | The record belongs to different artifact bytes | Inspect the current montage and create a new record from the current template. Do not copy an old pass forward. If the deck changed intentionally, build → inspect → review the new artifacts. |
+| `VISUAL_REVIEW_INCOMPLETE_PASS` | A `pass` omits one or more actual final-PPTX pages or includes invalid coverage | Actually inspect every page and list all actual 1-based slide numbers. Otherwise use `issues`/`unavailable` honestly; never mark unseen pages as reviewed. |
+| `VISUAL_REVIEW_REVIEWER_MISSING` | No accountable reviewer/attester was supplied | Supply the actual person or image-capable agent/tool. A reviewer string alone does not prove inspection. |
+| `VISUAL_REVIEW_PASS_WITH_ERROR` | `pass` conflicts with an unresolved error issue | Fix and rebuild if the artifact changed, then inspect again; or record `issues` and retain partial. Do not mark the error resolved without resolution and re-inspection. |
+| `VISUAL_REVIEW_ISSUES_ERROR` | A valid review found unresolved visual errors | Root stays `partial` even when `mechanical_status: ok`. Correct the named pages and repeat build → montage inspection → review, or disclose the partial delivery. |
+| `VISUAL_REVIEW_UNAVAILABLE` | Image inspection was genuinely unavailable and the record includes a reason | Root stays `partial`; no visual pass is claimed. Use an image-capable reviewer when possible. Do not turn unavailable into pass merely to complete status. |
+| `VISUAL_REVIEW_INVALID` / JSON/schema error | Record malformed, required fields missing, or internally contradictory | Correct the review JSON, not `result.json`. Review exits non-zero and regenerates an honest partial result. |
+| `MECHANICAL_CHECKS_FAILED` plus any visual state | Hard mechanical checks remain unresolved | Address the failed IDs first. Visual pass cannot hide plan, chart, table-cell/truncation, numeric, export, preservation, version, or other mechanical failures. Mechanical `ok` with no review remains the normal pending/partial intermediate state. |
+| `MECHANICAL_ARTIFACT_FAILED` | No readable current PPTX exists | Restore/build a valid deck before visual review. |
+
+`review --review PATH` can select an alternate record. Every review reuses `work/delivery_state.json` and saved validation/render reports, recalculates final checks against current bytes, and rewrites result/report outputs only. It does not rewrite PPTX, rerender, or create version/change rounds. Verify artifact/version hashes when diagnosing unexpected mutation. Valid `issues` and `unavailable` records may return zero while root remains partial; invalid/missing records return non-zero. Existing edit/adapt preservation behavior remains mechanical and independent of visual acceptance.
+
 ## Delivery priorities under time pressure
 
 1. Satisfy explicit workorder and locked-slide constraints.
 2. Preserve source-backed numbers, figures, tables, captions, and scope qualifiers.
 3. Produce a valid editable PPTX and honest `result.json`.
-4. Export PDF/previews and perform one focused visual/structural revision.
-5. Deliver partial with exact reasons rather than concealing unresolved hard checks.
+4. Export PDF/previews, inspect the montage, perform one focused revision if needed, then write the hash-bound review and run `review`.
+5. Deliver partial with exact mechanical/visual reasons rather than concealing unresolved checks or fabricating visual approval.
 
 Never fabricate a value/curve/condition, use a generated plan as scientific evidence, crop away figure content, modify the template master/theme, or claim that a clean preview proves structural compliance.

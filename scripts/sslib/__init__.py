@@ -3,6 +3,7 @@
 Modules:
     core         shared utilities (IO, hashing, numbers, text metrics, issues)
     intake       input discovery, workorder interpretation, template profiling
+    layout_gallery optional structural layout wireframe from the inspect profile
     evidence     PDF/text/table → evidence index, figure extraction, outline
     plan         deck plan normalization, evidence and numeric validation
     deck         template-native PPTX build/edit/adapt via python-pptx
@@ -12,4 +13,4 @@ Modules:
     static_qa    adapted static PPTX package QA (from academic-ppt-cn qa_pptx.py)
 """
 
-__version__ = "1.0.0"
+__version__ = "2.0.0"

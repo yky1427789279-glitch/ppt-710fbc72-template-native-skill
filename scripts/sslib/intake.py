@@ -184,6 +184,46 @@ def _parse_slide_numbers(value: Any) -> list[int]:
     return numbers
 
 
+# Prose targets require an explicit page/slide locator.  In particular, never
+# harvest context-free numbers from scientific content (years, metric values,
+# table/figure labels) and silently turn them into workorder page positions.
+_EXPLICIT_SLIDE_LOCATOR_RE = re.compile(
+    r"第\s*(?P<zh>\d+(?:\s*(?:[-–—~～]|到|至|、|,|，|和|及|与|and)\s*\d+)*)\s*(?:页|张)"
+    r"|\b(?:slides?|pages?|p\.?|pg\.?)\s*(?P<en>\d+(?:\s*(?:[-–—~]|to|and|&|,|，|、)\s*\d+)*)",
+    re.IGNORECASE,
+)
+_EXPLICIT_SLIDE_PART_RE = re.compile(r"(\d+)(?:\s*([-–—~～]|到|至|to)\s*(\d+))?", re.IGNORECASE)
+
+
+def _parse_explicit_slide_numbers(value: Any) -> list[int]:
+    """Parse only explicit prose page positions, expanding inclusive ranges."""
+    if not isinstance(value, str):
+        return []
+    numbers: list[int] = []
+
+    def add(number: int) -> None:
+        if number > 0 and number not in numbers:
+            numbers.append(number)
+
+    for locator in _EXPLICIT_SLIDE_LOCATOR_RE.finditer(value):
+        expression = locator.group("zh") or locator.group("en") or ""
+        for part in _EXPLICIT_SLIDE_PART_RE.finditer(expression):
+            start = int(part.group(1))
+            if part.group(3) is None:
+                add(start)
+                continue
+            end = int(part.group(3))
+            # A malformed/reversed or absurdly large range is not a licence to
+            # allocate an unbounded list.  Its explicit endpoints remain visible.
+            if end >= start and end - start <= 1000:
+                for number in range(start, end + 1):
+                    add(number)
+            else:
+                add(start)
+                add(end)
+    return numbers
+
+
 def _parse_int(value: Any) -> int | None:
     if value is None or isinstance(value, bool):
         return None
@@ -373,9 +413,9 @@ def _extract_instruction_items(payload: Any, base_path: str) -> list[dict[str, A
     for idx, item in enumerate(items):
         if isinstance(item, str):
             text = norm_text(item)
-            slides = _parse_slide_numbers(text)
+            slides = _parse_explicit_slide_numbers(text)
             m = re.match(r"^\s*(?:slide|page|第|p\.?|pg\.?)\s*(\d+)\s*(?:页|张)?\s*[:：\-–—.]?\s*(.+)$", text, re.IGNORECASE)
-            if m:
+            if m and len(slides) <= 1:
                 slides = [int(m.group(1))]
                 text = m.group(2).strip()
             result.append(
@@ -397,8 +437,13 @@ def _extract_instruction_items(payload: Any, base_path: str) -> list[dict[str, A
         action: str | None = None
         text = ""
         target = ""
+        has_explicit_index = any(_norm_key(key) == "index" for key in item)
         for key, value in item.items():
             nk = _norm_key(key)
+            if nk == "index":
+                # Validated against the requested target range after all metadata
+                # has been scanned.  Its presence always suppresses prose guessing.
+                continue
             if nk in {"slide", "slidenumber", "slideindex", "page", "pages", "target", "targets", "slides", "scope", "slide_no", "pageno"}:
                 slides = _parse_slide_numbers(value)
             elif nk in {"action", "op", "operation", "type", "kind", "change_type"}:
@@ -409,10 +454,10 @@ def _extract_instruction_items(payload: Any, base_path: str) -> list[dict[str, A
                 target = norm_text(value)
             elif nk in {"id", "instruction_id", "request_id"}:
                 continue
-        if not slides and text:
-            slides = _parse_slide_numbers(text)
+        if not slides and text and not has_explicit_index:
+            slides = _parse_explicit_slide_numbers(text)
             m = re.match(r"^\s*(?:slide|page|第|p\.?|pg\.?)\s*(\d+)\s*(?:页|张)?\s*[:：\-–—.]?\s*(.+)$", text, re.IGNORECASE)
-            if m:
+            if m and len(slides) <= 1:
                 slides = [int(m.group(1))]
                 text = m.group(2).strip()
         if len(slides) == 1:
@@ -430,6 +475,48 @@ def _extract_instruction_items(payload: Any, base_path: str) -> list[dict[str, A
             }
         )
     return result
+
+
+def _apply_explicit_instruction_indices(interpreted: dict[str, Any]) -> None:
+    """Give a typed instruction ``index`` priority over every other target hint.
+
+    The declared slide count is the authoritative upper bound when available.  A
+    generous sanity bound still rejects nonsensical indices for count-free
+    edit/adapt workorders; actual deck structure is validated downstream.
+    """
+    requested = interpreted.get("requested_slide_count")
+    upper = requested if type(requested) is int and requested > 0 else 1000
+    for item in interpreted.get("slide_instructions") or []:
+        raw = item.get("raw")
+        if not isinstance(raw, dict):
+            continue
+        index_values = [value for key, value in raw.items() if _norm_key(key) == "index"]
+        if not index_values:
+            continue
+        value = index_values[0]
+        source = f"{item.get('source')}.index"
+        if type(value) is not int:
+            reason = "instruction index must be an integer; it was not used as a slide number"
+        elif not 1 <= value <= upper:
+            reason = f"instruction index {value} is outside the reasonable target slide range 1-{upper}; it was not used as a slide number"
+        else:
+            item["slide"] = value
+            item["slides"] = [value]
+            item["target_source"] = "index"
+            item.pop("target_error", None)
+            continue
+        item["slide"] = None
+        item["slides"] = []
+        item["target_error"] = reason
+        interpreted["unmapped"].append(
+            {
+                "source": source,
+                "key": "index",
+                "value": str(value),
+                "code": "workorder.invalid_instruction_index",
+                "reason": reason,
+            }
+        )
 
 
 def interpret_workorder(
@@ -600,11 +687,12 @@ def interpret_workorder(
                     interpreted["constraints"].append(sval)
                     continue
                 if nk in INSTRUCTION_KEYS and isinstance(value, str):
+                    instruction_slides = _parse_explicit_slide_numbers(sval)
                     interpreted["slide_instructions"].append(
                         {
                             "index": len(interpreted["slide_instructions"]) + 1,
-                            "slide": (_parse_slide_numbers(sval) or [None])[0],
-                            "slides": _parse_slide_numbers(sval),
+                            "slide": instruction_slides[0] if len(instruction_slides) == 1 else None,
+                            "slides": instruction_slides,
                             "action": None,
                             "instruction": sval,
                             "source": breadcrumb,
@@ -656,6 +744,11 @@ def interpret_workorder(
             seen_constraints.append(c)
     interpreted["constraints"] = seen_constraints
 
+    # Explicit per-instruction indices are page targets, not unrecognised metadata.
+    # Validate only after case/workorder scanning so a later slide-count field is
+    # still honoured, and never fall back to numbers in the instruction prose.
+    _apply_explicit_instruction_indices(interpreted)
+
     # de-duplicate instructions by (slide, instruction)
     deduped: list[dict[str, Any]] = []
     seen_instr: set[tuple] = set()
@@ -706,7 +799,7 @@ def interpret_workorder(
         known_keys |= set(group)
     known_keys |= {"slides", "slidelist", "slidedefs", "slidedefinitions", "id", "instructionid", "requestid"}
     # keys that live inside instruction/slide records and are consumed by _extract_instruction_items
-    known_keys |= {"slide", "page", "pages", "target", "targets", "scope", "slidenumber", "slideindex", "pageno", "action", "op", "operation", "type", "kind", "changetype", "text", "request", "change", "prompt", "description", "detail", "content", "newtext", "to", "what", "task", "directive", "command", "targettext"}
+    known_keys |= {"index", "slide", "page", "pages", "target", "targets", "scope", "slidenumber", "slideindex", "pageno", "action", "op", "operation", "type", "kind", "changetype", "text", "request", "change", "prompt", "description", "detail", "content", "newtext", "to", "what", "task", "directive", "command", "targettext"}
     benign_keys = {"caseid", "schema", "version", "taskid", "challengeid", "createdat", "updatedat", "notes", "comment", "meta", "metadata"}
     if isinstance(workorder, dict):
         already = {u.get("source") for u in interpreted["unmapped"]}

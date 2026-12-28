@@ -1,6 +1,6 @@
 # SUBMISSION — `weekly-skill`：模板原生、证据可审计的学术 PPT
 
-本提交物是可安装 Skill，根目录为 `SKILL.md`，评测安装路径为 `/skills/weekly-skill`。包内仅含 UTF-8 文本，不含二进制、账号凭证、预制正式答案或符号链接。独立公开仓库地址见 `GITHUB_URL.txt`，仓库用于审阅同版脚本与文本证据。
+**定稿版本：2.0.0（2026-12-29）。** 本提交物是可安装 Skill，根目录为 `SKILL.md`，评测安装路径为 `/skills/weekly-skill`。包内仅含 UTF-8 文本，不含二进制、账号凭证、预制正式答案或符号链接。独立公开仓库地址见 `GITHUB_URL.txt`，仓库用于审阅同版脚本与文本证据。
 
 ## 好任务
 
@@ -10,15 +10,17 @@
 
 ## 好作品
 
-### 两命令、一个计划文件
+### 三阶段、一个计划文件
 
 ```bash
 python3 /skills/weekly-skill/scripts/ppt.py inspect
 # 阅读 work/reading_pack.md 与 work/paper.txt，写 work/deck.json
 python3 /skills/weekly-skill/scripts/ppt.py build
+# 实际查看 montage/必要单页，写哈希绑定的 work/visual-review.json
+python3 /skills/weekly-skill/scripts/ppt.py review
 ```
 
-`inspect` 解析 workorder、精确页数、锁定页、模板/起始稿、图表资产与来源文本，生成阅读导航、证据索引和 `result.json` 骨架。`build` 将一页一个对象的计划转换为实际 deck，并输出 PPTX、PDF、PNG/montage、证据映射、模板映射、版本差异和合规结果。
+`inspect` 解析 workorder、精确页数、锁定页、模板/起始稿、图表资产与来源文本，生成阅读导航、layout gallery、证据索引和 `result.json` 骨架。`build` 将一页一个对象的计划转换为实际 deck，并输出 PPTX、PDF、PNG/montage、证据映射、模板映射、版本差异和机械合规结果。模型读图后，`review` 应用绑定当前 PPTX/montage 哈希的页级视觉审核，不重渲染、不新增版本；机械通过与视觉通过分别记录。
 
 ### 模板是结构权威
 
@@ -30,7 +32,7 @@ python3 /skills/weekly-skill/scripts/ppt.py build
 
 `source` 接受页码、章节、图表标签、文件名和原文短句。证据映射覆盖标题、claim、bullet、card、caption、callout 和原生表格单元格。生成的 `deck.json`、plan、result、映射和渲染报告被排除在科学证据之外，不能用自己写下的数字证明自己。
 
-页面数字若在引用位置缺失，可从其他科学来源单元解析并留下记录；若所有科学来源均不存在，则保持 unmatched，触发 `numeric_audit` 失败和人工复核，不再自动豁免。计划中的图片和表格必须在最终 PPTX 中真实存在；图片还需匹配注册源文件哈希。
+页面数字在引用位置缺失时，只生成带 evidence/locator/quote 的候选建议，不自动附到 claim、bullet 或 slide；模型必须核对主体、指标、数据集、条件和单位后，显式填写具体 `source`。若科学来源不支持该数字，则保持 unmatched，触发 `numeric_audit` 失败和人工复核，不再自动豁免。计划中的图片和表格必须在最终 PPTX 中真实存在；图片匹配注册源文件哈希，原生表格逐单元格和 caption 读回核验。
 
 ### 多图、原生表格与兼容转换
 
@@ -48,27 +50,40 @@ python3 /skills/weekly-skill/scripts/ppt.py build
 
 ## 好效果
 
-以下均为本工作副本的本地回归，不是官方 Harness 得分，也不构成同模型无 Skill 对照。官方固定案例未随下载包提供，因此这里不预测平台分数。
+以下是 **2026-12-29、2.0.0 定稿的 synthetic/local 回归**，不是官方 Harness 成绩，也不是官方固定案例结果。运行环境为 Python 3.12.10 与 LibreOffice 26.8.4.1。完整 `next/tests` 发现套件在两个 LibreOffice 集成开关均启用后，实际 unittest 结果为 **Ran 59 tests，OK，无 skip（84.245 s）**，包含 readability、真实 LibreOffice 表格、视觉审核和 pairing/no-op 集成。这里只采用 unittest 的实际输出，不采用主 Agent shell 管道对 stderr 的误标，也不声称 shell exit 0。
 
-| 回归 | 输入与检查重点 | 实际结果 |
-|---|---|---|
-| 真实中文论文 build | 15 页 Attention 论文；中文 10 页；16:9 模板；卡片、指标、Fig. 1、两个原生表格 | 10 页 PPT/PDF；3/3 workorder applied；24 pass / 0 warn / 0 fail / 2 skipped；封面指标完整，PDF 文本与模板继承通过 |
-| 单图对象输入 | `figure: {id, caption, source, placement}`，使用无预置 caption 的 supplied image | 7 页；23 pass / 0 warn / 0 fail / 3 skipped；自定义图注和来源进入最终映射 |
-| 双图网格 | 同页两个注册图 ID，独立等比矩形、caption 与来源记录 | 完整输入为 23 pass / 0 warn / 0 fail / 3 skipped；两张图片均存在、未裁切、源哈希匹配；缺第二图注时 `figure_policy` 正确给 warning |
-| edit 显式删页 | 锁定第 1/7 页；修改两页；删除源第 6 页；新增结论页 | 最终 7 页；`src6:removed`；锁定页和未提及页均为 `unchanged(content+xml+relationships)`；无非预期内容丢失 |
-| adapt 常规迁移 | 7 页源稿，仅修改指定内容，其余自动迁移 | 23 pass / 0 warn / 0 fail / 3 skipped；Fig. 1 ID、图片和段落保留 |
-| adapt 原生表格 | 含原生表格和科研图的 build 成品作为起始稿，更换目标模板 | 表格仍可编辑，所有行、源表题、图片和备注保留；PDF 文本保真 100%；仅保留“6 页未提供证据定位”的透明警告 |
-| 无依据数字负例 | 在合成 build 中故意加入来源不存在的 `99.7%` | `status: partial`；`plan_validation` 与 `numeric_audit` 失败，数字进入 human review；可编辑成果仍保留 |
-| 独立 Agent 试用 | 未读旧计划的子 Agent 仅依 `SKILL.md` 在合成 fixture 上自行 inspect、阅读、规划并 build | 独立完成 7 页；24 pass / 0 warn / 0 fail / 2 skipped；22/22 数字匹配，PDF 文本 49/49；同时发现显式版式回退未告知、表对象输入、章节边界和汇总差异，均已修复 |
-| 修复联合回归 | 不兼容的显式 `Picture with Caption`、字符串索引 `1`、注册表对象及章节定位 | `status: ok`；23 pass / 0 warn / 0 fail / 3 skipped；回退原因进入 slide warning/template map；两个 compliance 汇总一致；`§1` 不再匹配 `§3.1` |
+### 六案例最终结果
 
-真实中文论文回归还暴露并修复了两个不能靠静态检查发现的失效：封面增加指标后溢出，以及只写继承占位符 `height` 时宽度被物化为 0。最终版本同时以 PDF 文本保真、可见零几何硬检查和逐页 PNG 复核覆盖这两类问题。
+六个全新且双向绑定的 work/output 对使用旧原始计划的新副本；输入适配均记录在各案 `input-adaptations.json`，不计作官方结果。下表的 compliance 顺序为 pass / warn / fail / skipped：
 
-### 可复现性与边界
+| 本地案例 | 页数 | mechanical / visual / root | compliance | 实际核验摘要 |
+|---|---:|---|---|---|
+| build-clean 合成正例 | 7 | ok / pass / ok | 24 / 0 / 0 / 3 | 显式 applied 1/2/3；原生表 5×3 单元格与 caption 精确；Fig.1 源哈希一致；无视觉 issue |
+| 多 figure 合成正例 | 7 | ok / pass / ok | 24 / 0 / 0 / 3 | 两图独立 caption、零裁切、等比且源哈希一致；终稿保留一项源图内部字号的非阻塞视觉 warning |
+| edit remove | 7 | ok / pass / ok | 24 / 1 / 0 / 2 | `src6:removed`；源 1/4/5/7 页 content+XML/style+relationships 不变，锁定 1/7 页通过；warning 是 fixture 未给总页数 |
+| adapt | 7 | ok / pass / ok | 24 / 0 / 0 / 3 | 7 个源页未修改内容、notes、caption、图像哈希和原生表行均保留；源第6页已有省略号标题未擅改并作视觉 warning |
+| 真实中文 Attention（本地论文） | 10 | ok / pass / ok | 25 / 0 / 0 / 2 | 直接使用原始 `deck.json`，仅新增 instructions，未二次归一化 `slide_plan.json`；Fig.1 哈希一致；第6/7页两个原生表全单元格和 caption 精确 |
+| 99.7% 无来源负例 | 7 | partial / pending / partial | 22 / 0 / 2 / 3 | 仅 `plan_validation`、`numeric_audit` 失败；unmatched=1，resolved/suggestions/exemptions 均为空，不要求视觉通过 |
 
-包内 CLI 支持对任意 case 目录显式指定 input/deck/work/output，回归不依赖机器绝对路径。依赖、失败路径和字段约束分别在 `README.md`、`references/failure-playbook.md` 与 `references/deck-schema.md` 中说明。公开仓库与提交包均仅纳入实际脚本与文本证据，不包含回归二进制成品。
+五个正例均在 build 后实际查看 montage，必要时查看全尺寸页，再写入 `reviewer=model`、覆盖所有实际页且绑定当前 PPTX/montage 哈希的 `work/visual-review.json`。`review` 前后 PPTX/PDF/montage、版本和 change-record 内容不变；修复后重复 build 均保持 no-op，版本和 change round 不增加。独立终稿读回还核对了 output_contract、模板指纹/尺寸、表格终稿、figure caption/哈希/等比/零裁切，以及两个 compliance 汇总的一致性。
 
-当前验证覆盖中英文、4:3/16:9、build/edit/adapt、单图/双图、原生表格、锁定页、显式删页和负例。未验证多母版真实商业模板的全部复杂组合、扫描 PDF OCR、macOS Keynote 渲染及官方固定案例得分；这些不被写成已保证能力。
+真实视觉审核发现过两项阻塞问题：双行 callout 的末行溢出底色，以及多图页源图文字过小。前者在 `deck.py` 中最小修复为按文本框上下 margin、paragraph space-after 和行高计算 band，并对超长 callout 显式 overflow；后者通过本地输入副本移除重复 key/callout、扩大媒体区。两案均重新 build、重新读图和重新 review；v1 issues 记录保留，未伪写 pass。
+
+### 独立 fresh-agent-v2 与第二版最终真实复核
+
+- 独立 `fresh-agent-v2` 使用本地真实 Attention 论文和目标模板完成 10 页：root / mechanical / visual = **ok / ok / pass**，compliance = **25 / 0 / 0 / 2**。实际查看 montage 和 10 个全尺寸页；记录一项第3页原图内部标签偏小的非阻塞视觉 warning，无未解决 error。证据为 `next/fresh-agent-v2/output/result.json` 与 `next/fresh-agent-v2/work/visual-review.json`。
+- 本次最终真实复核把独立原始 `fresh-agent-v2/work/deck.json` 逐字节复制到新证据目录（SHA-256 均为 `f129930c11e79d162424a420e0189da5ec1f41ab6d1a4a32ff705afc99543c42`），直接用于唯一一次 build；没有修改原始独立计划，也没有手工二次归一化 `slide_plan.json`。
+- 新 work/output 的真实 inspect 将三个整数 workorder index 分别解析为目标 **4 / 6 / 7**，`target_source` 均为 `index`，仅 **lock 7**，unmapped 为空。build 的数字审计为 46 checked / 42 matched / 4 years_exempt / **0 unmatched**；workorder 三项均 applied 到 4/6/7；第6/7/8页三个原生表的单元格与 caption 全部读回一致；模板指纹和尺寸一致，placeholder、静态 QA、PDF/PNG、文本完整性和机械总检查均通过。
+- build 后正常处于 mechanical ok / visual pending；随后实际用 `read_image` 查看当前 montage 的全部10页及 slide-03、04、06、07、08、09、10 全尺寸 PNG，写入绑定当前哈希的真实 visual-review，再运行 review。最终 root / mechanical / visual = **ok / ok / pass**，compliance = **25 / 0 / 0 / 2**；仍只有第3页一项非阻塞视觉 warning，无 error 级问题，因此没有为视觉效果修改 plan 或功能代码。
+- review 前后 21 个受监视文件的 bytes/SHA-256 全部一致；PPTX/PDF/PNG、版本快照与 diff 的 mtime 也不变，版本保持 v1、change round 保持 1。output 下 `versions.json` 与 `change_records.json` 两个镜像仅刷新 mtime，内容和哈希不变，已单独披露。终稿 PPTX SHA-256 为 `c9755d592981e0c5261b409f7a942fe44e81930bb9a022506ef6394b14ffb378`，montage SHA-256 为 `c156215099a0779ed373fac4181ed813515d1e8809e7c8375c960ef55381190b`。
+
+### 可复现性、已知评测状态与边界
+
+六案例证据位于 `next/regression/v2-complete-20261229-003741/`；本次 59 项 unittest 日志位于 `next/regression/v2-final-real-20261229-022626/unittest-all-lo.stderr.txt`；本次真实复核的总审计、视觉记录和 invariance 证据位于 `next/regression/v2-final-real-20261229-022626/final-real-audit.json`、`work/visual-review.json`、`review-invariance.json`。这些回归二进制和日志均不进入提交包。包内 CLI 支持显式 input/deck/work/output，依赖、失败路径和字段约束见 `README.md`、`references/failure-playbook.md` 与 `references/deck-schema.md`。
+
+**已知官方评测状态：** 已提交的第一版 Attempt **186256** 与 **197783** 均为 `evaluation_error`，没有有效官方分数；不得以旧回执中的占位值解释作品效果。本次 2.0.0 只做本地定稿，没有提交、发布或访问凭证，也没有官方成绩。
+
+当前本地覆盖中英文、4:3/16:9、build/edit/adapt、单图/双图、原生表格、锁定页、显式删页、负例、视觉审核和 no-op。多图源图内部文字仍小于正文、adapt 起始稿已有省略号标题，真实 Attention 第3页原图内部标签偏小，均已透明披露。未验证多母版真实商业模板的全部复杂组合、扫描 PDF OCR、macOS Keynote 渲染及官方固定案例；这里没有官方分数或可提交性保证。
 
 ### 工程创新点
 

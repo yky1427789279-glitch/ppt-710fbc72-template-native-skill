@@ -49,7 +49,9 @@ from .plan import (
     validate_plan,
     visible_texts,
 )
-from .versioning import load_change_records, load_versions, strip_internal_plan
+from .versioning import indexed_version_artifact_rels, load_change_records, strip_internal_plan, validate_version_storage
+from .tables import compare_native_cells, resolve_native_table
+from . import visual_review as visual_review_lib
 
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9._%-]+|[\u4e00-\u9fff]|\d+(?:\.\d+)?%?")
@@ -316,6 +318,85 @@ def _check(cid: str, title: str, status: str, expected: Any = None, actual: Any 
     return item
 
 
+def _workorder_coverage_check(wo_instr: list[dict[str, Any]], change_requests: list[dict[str, Any]]) -> dict[str, Any]:
+    """Validate explicit workorder assessments, not semantic fulfilment.
+
+    Every interpreted instruction is required by the intake contract. Only a complete
+    ``applied`` record can satisfy it: non-empty how/note, target slide(s), and no
+    marker saying that the status was merely mechanical. Missing/mapped/partial/
+    not_applicable/invalid/incomplete records all fail the core check.
+    """
+    if not wo_instr:
+        return _check("workorder_coverage", "Required workorder instruction assessments", "skipped", detail="no per-slide workorder instructions found")
+
+    records: dict[int, dict[str, Any]] = {}
+    for cr in change_requests or []:
+        if not isinstance(cr, dict):
+            continue
+        iid = cr.get("instruction_id", cr.get("index"))
+        try:
+            records[int(iid)] = cr
+        except Exception:
+            continue
+
+    unresolved: list[dict[str, Any]] = []
+    valid_applied: list[int] = []
+    counts = {"missing": 0, "mapped": 0, "partial": 0, "not_applicable": 0, "invalid": 0, "incomplete_applied": 0}
+    for item in wo_instr:
+        iid = int(item.get("index", 0))
+        cr = records.get(iid)
+        if cr is None:
+            counts["missing"] += 1
+            unresolved.append({"instruction_id": iid, "status": "missing", "reason": "no change_requests record"})
+            continue
+        status = str(cr.get("status") or "").strip().lower().replace("-", "_").replace(" ", "_")
+        if status != "applied":
+            bucket = status if status in {"mapped", "partial", "not_applicable"} else "invalid"
+            counts[bucket] += 1
+            unresolved.append({"instruction_id": iid, "status": status or "missing_status", "reason": "required instruction is not explicitly applied"})
+            continue
+        problems = []
+        if cr.get("assessment") == "not_confirmed":
+            problems.append("explicit model assessment is absent")
+        if not str(cr.get("how") or cr.get("note") or "").strip():
+            problems.append("how/note is empty")
+        if not cr.get("slides"):
+            problems.append("target slide(s) are absent")
+        if problems:
+            counts["incomplete_applied"] += 1
+            unresolved.append({"instruction_id": iid, "status": "applied", "reason": "; ".join(problems)})
+        else:
+            valid_applied.append(iid)
+
+    status = "fail" if unresolved else "pass"
+    detail = (
+        f"required={len(wo_instr)}; valid_applied={valid_applied}; "
+        + "; ".join(f"{key}={value}" for key, value in counts.items() if value)
+        + ". This validates explicit assessment-record completeness, not automatic semantic proof."
+    )
+    return _check(
+        "workorder_coverage",
+        "Required workorder instructions have explicit, complete applied assessments",
+        status,
+        expected=len(wo_instr),
+        actual=len(valid_applied),
+        detail=detail,
+        unresolved=unresolved,
+        status_counts=counts,
+    )
+
+
+def _derive_delivery_status(checks: list[dict[str, Any]], pptx_ok: bool) -> tuple[str, str]:
+    """Single root-status rule used before and after output-contract checks."""
+    fails = [c for c in checks if c.get("status") == "fail"]
+    warns = [c for c in checks if c.get("status") == "warn"]
+    if not pptx_ok:
+        return "failed", "presentation.pptx missing or unreadable"
+    if fails:
+        return "partial", "Compliance failures: " + ", ".join(str(c.get("id")) for c in fails)
+    return "ok", "All core checks passed" + (f" with {len(warns)} warning(s)" if warns else "")
+
+
 def _compact_cmp(text: str) -> str:
     import unicodedata
     value = unicodedata.normalize("NFKC", str(text or ""))
@@ -476,6 +557,284 @@ def _adapt_preservation_check(
     return ("fail" if issues else "pass"), actual, detail
 
 
+def _table_caption_shape(deck_slide: dict[str, Any], table_id: str) -> dict[str, Any] | None:
+    captions = [
+        shape
+        for shape in deck_slide.get("shapes", [])
+        if str(shape.get("name") or "").startswith("CAPTION_") and norm_text(shape.get("text"))
+    ]
+    preferred = {
+        f"CAPTION_{table_id}",
+        "CAPTION_table",
+        "CAPTION_inline",
+    }
+    for shape in captions:
+        if str(shape.get("name") or "") in preferred:
+            return shape
+    # A table-only slide has one unambiguous caption even when an older builder
+    # used a legacy shape name.  Figure/table mixed slides are not guessed.
+    return captions[0] if len(captions) == 1 else None
+
+
+def _actual_table_summary(
+    *,
+    table_id: str,
+    source_id: str | None,
+    source_kind: str,
+    caption: str,
+    caption_shape: dict[str, Any] | None,
+    shape: dict[str, Any] | None,
+    actual_rows: list[list[str]],
+    expected_rows: list[list[str]],
+    resolution: dict[str, Any] | None,
+    rendered: bool,
+) -> dict[str, Any]:
+    resolution = resolution or {}
+    header_rows = int(resolution.get("header_rows") or (1 if actual_rows else 0))
+    actual_columns = max((len(row) for row in actual_rows), default=0)
+    return {
+        "id": table_id,
+        "source_id": source_id,
+        "kind": source_kind,
+        "caption": norm_text(caption),
+        "caption_rendered": bool(caption_shape),
+        "caption_verified": None,
+        "shape": (shape or {}).get("name"),
+        "native": bool(rendered),
+        "rendered": bool(rendered),
+        "rows": len(actual_rows) if rendered else 0,
+        "columns": actual_columns if rendered else 0,
+        "data_rows": max(0, len(actual_rows) - header_rows) if rendered else 0,
+        "header_rows": header_rows if rendered else 0,
+        "headers": list(actual_rows[0]) if rendered and header_rows and actual_rows else [],
+        "planned_rows": len(expected_rows),
+        "planned_data_rows": resolution.get("shown_rows"),
+        "total_source_rows": resolution.get("total_rows"),
+        "selection": resolution.get("selection"),
+        "verified": False,
+    }
+
+
+def verify_final_native_tables(
+    aligned: list[dict[str, Any]],
+    deck: dict[str, Any],
+    figure_index: dict[str, Any],
+) -> dict[str, Any]:
+    """Compare each planned table and caption with the actual final PPTX.
+
+    The expected matrix is the same full/selected matrix used by the builder.
+    Consequently an explicit excerpt checks only its selected source rows, while
+    an unselected full table cannot pass after rows or cells are removed.
+    """
+    from .deck import _caption_with_source
+
+    summaries_by_slide: dict[int, list[dict[str, Any]]] = {}
+    issues: list[dict[str, Any]] = []
+    warnings: list[dict[str, Any]] = []
+    excerpts: list[dict[str, Any]] = []
+    planned_count = 0
+    verified_count = 0
+    actual_count = 0
+
+    deck_slides = deck.get("slides") or []
+    slide_total = max(len(deck_slides), len(aligned))
+    for pos in range(1, slide_total + 1):
+        deck_slide = deck_slides[pos - 1] if pos - 1 < len(deck_slides) else {}
+        entry = aligned[pos - 1] if pos - 1 < len(aligned) else {}
+        edit = entry.get("edit") or {}
+        planned = entry.get("table") if isinstance(entry.get("table"), dict) else None
+        if str(edit.get("action") or "") == "remove":
+            planned = None
+        actual_shapes = [shape for shape in deck_slide.get("shapes", []) if isinstance(shape.get("table_rows"), list)]
+        used_shapes: set[int] = set()
+        summaries: list[dict[str, Any]] = []
+        actual_count += len(actual_shapes)
+
+        if planned:
+            planned_count += 1
+            expected_rows, registered_meta, resolution = resolve_native_table(planned, figure_index)
+            source_id = str(planned.get("id") or "").strip() or None
+            table_id = source_id or f"inline-slide-{pos}"
+            source_kind = str(resolution.get("source_kind") or ("data" if source_id else "inline"))
+            issue_start = len(issues)
+
+            for message in resolution.get("errors") or []:
+                issues.append(
+                    {
+                        "code": "TABLE_SELECTION_INVALID",
+                        "slide": pos,
+                        "table": table_id,
+                        "message": f"slide {pos} table {table_id}: {message}",
+                    }
+                )
+
+            match: dict[str, Any] | None = None
+            expected_names = {
+                f"TABLE_{table_id}",
+                "TABLE_inline",
+                "TABLE_table",
+            }
+            for shape in actual_shapes:
+                if str(shape.get("name") or "") in expected_names:
+                    match = shape
+                    break
+            if match is None and len(actual_shapes) == 1:
+                # Existing native tables in edit/adapt need not have skill-assigned
+                # names.  A single table on the mapped slide is unambiguous.
+                match = actual_shapes[0]
+
+            expected_caption = _caption_with_source(planned.get("caption") or "", planned.get("source_note") or "")
+            caption_shape = _table_caption_shape(deck_slide, table_id)
+            actual_caption = norm_text((caption_shape or {}).get("text"))
+
+            if match is None:
+                issues.append(
+                    {
+                        "code": "TABLE_MISSING",
+                        "slide": pos,
+                        "table": table_id,
+                        "message": f"slide {pos}: planned native table {table_id} is absent from the final PPTX",
+                    }
+                )
+                summary = _actual_table_summary(
+                    table_id=table_id,
+                    source_id=source_id,
+                    source_kind=source_kind,
+                    caption=expected_caption,
+                    caption_shape=caption_shape,
+                    shape=None,
+                    actual_rows=[],
+                    expected_rows=expected_rows,
+                    resolution=resolution,
+                    rendered=False,
+                )
+            else:
+                used_shapes.add(id(match))
+                actual_rows = [[norm_text(cell) for cell in row] for row in (match.get("table_rows") or [])]
+                mismatches = compare_native_cells(
+                    expected_rows,
+                    actual_rows,
+                    header_rows=int(resolution.get("header_rows") or 0),
+                    explicit_excerpt=bool(resolution.get("explicit_excerpt")),
+                )
+                for mismatch in mismatches:
+                    mismatch.update(
+                        {
+                            "slide": pos,
+                            "table": table_id,
+                            "message": f"slide {pos} table {table_id}: {mismatch.get('message')}",
+                        }
+                    )
+                issues.extend(mismatches)
+                summary = _actual_table_summary(
+                    table_id=table_id,
+                    source_id=source_id,
+                    source_kind=source_kind,
+                    caption=actual_caption or expected_caption,
+                    caption_shape=caption_shape,
+                    shape=match,
+                    actual_rows=actual_rows,
+                    expected_rows=expected_rows,
+                    resolution=resolution,
+                    rendered=True,
+                )
+
+            if expected_caption:
+                if caption_shape is None:
+                    issues.append(
+                        {
+                            "code": "TABLE_CAPTION_MISSING",
+                            "slide": pos,
+                            "table": table_id,
+                            "message": f"slide {pos} table {table_id}: planned caption is absent from the final slide",
+                            "expected": expected_caption,
+                        }
+                    )
+                    summary["caption_verified"] = False
+                elif actual_caption != norm_text(expected_caption):
+                    issues.append(
+                        {
+                            "code": "TABLE_CAPTION_MISMATCH",
+                            "slide": pos,
+                            "table": table_id,
+                            "message": f"slide {pos} table {table_id}: caption differs from the planned table caption",
+                            "expected": norm_text(expected_caption),
+                            "actual": actual_caption,
+                        }
+                    )
+                    summary["caption_verified"] = False
+                else:
+                    summary["caption_verified"] = True
+            else:
+                warning = {
+                    "code": "TABLE_CAPTION_NOT_PLANNED",
+                    "slide": pos,
+                    "table": table_id,
+                    "message": f"slide {pos} table {table_id}: no table caption was planned",
+                }
+                warnings.append(warning)
+
+            summary["verified"] = len(issues) == issue_start
+            if summary["verified"]:
+                verified_count += 1
+            summaries.append(summary)
+            if resolution.get("explicit_excerpt"):
+                excerpts.append(
+                    {
+                        "slide": pos,
+                        "table": table_id,
+                        "selection": resolution.get("selection") or {},
+                        "truncated": bool(resolution.get("truncated")),
+                    }
+                )
+
+        # Retained/untouched native tables and any additional actual tables still
+        # receive stable summaries instead of disappearing from result.json.
+        for ordinal, shape in enumerate(actual_shapes, start=1):
+            if id(shape) in used_shapes:
+                continue
+            shape_name = str(shape.get("name") or "")
+            raw_id = shape_name[len("TABLE_"):] if shape_name.startswith("TABLE_") else ""
+            table_id = raw_id or f"native-slide-{pos}-{ordinal}"
+            if table_id.startswith("inline-slide-"):
+                source_kind = "inline"
+            elif table_id.startswith("DATA-"):
+                source_kind = "data"
+            elif table_id.startswith("TAB-"):
+                source_kind = "pdf"
+            else:
+                source_kind = "unplanned_native"
+            actual_rows = [[norm_text(cell) for cell in row] for row in (shape.get("table_rows") or [])]
+            caption_shape = _table_caption_shape(deck_slide, table_id)
+            summary = _actual_table_summary(
+                table_id=table_id,
+                source_id=raw_id if raw_id.startswith(("DATA-", "TAB-")) else None,
+                source_kind=source_kind,
+                caption=norm_text((caption_shape or {}).get("text")),
+                caption_shape=caption_shape,
+                shape=shape,
+                actual_rows=actual_rows,
+                expected_rows=[],
+                resolution={},
+                rendered=True,
+            )
+            summary["verified"] = None
+            summaries.append(summary)
+
+        summaries_by_slide[pos] = summaries
+
+    return {
+        "summaries_by_slide": summaries_by_slide,
+        "issues": issues,
+        "warnings": warnings,
+        "excerpts": excerpts,
+        "planned_count": planned_count,
+        "verified_count": verified_count,
+        "actual_count": actual_count,
+        "table_slides": [int(slide["slide"]) for slide in deck_slides if slide.get("has_table")],
+    }
+
+
 def run_finalize(
     brief: dict[str, Any],
     plan: dict[str, Any],
@@ -486,9 +845,14 @@ def run_finalize(
     figure_index: dict[str, Any] | None = None,
     validation_report: dict[str, Any] | None = None,
     render_report: dict[str, Any] | None = None,
+    review_path: str | Path | None = None,
+    invocation: str = "build",
 ) -> dict[str, Any]:
     work = Path(work_dir)
     out = Path(output_dir)
+    # Refuse split histories and orphan snapshots before any finalize write.  The
+    # same read-only guard runs in the CLI, and here protects direct library use.
+    versions = validate_version_storage(work, out)
     plan = normalise_plan(plan, brief)
     evidence_index = evidence_index or read_json(work / "evidence_index.json", default={}) or {}
     figure_index = figure_index or read_json(work / "figure_index.json", default={}) or {}
@@ -496,8 +860,7 @@ def run_finalize(
     render_report = render_report or read_json(work / "render_report.json", default=None)
     template_profile = read_json(work / "build_template_profile.json") or read_json(work / "template_profile.json")
     starting_profile = read_json(work / "starting_deck_struct_profile.json")
-    versions = load_versions(work)
-    change_records = load_change_records(work)
+    change_records = load_change_records(out)
     state = read_json(work / "state.json", default={}) or {}
     current_events = read_json(work / "current_build_events.json", default=None)
     event_source = current_events if isinstance(current_events, list) else (state.get("events") or [])
@@ -620,6 +983,8 @@ def run_finalize(
 
     # ---- 3. narrative roles ------------------------------------------------
     aligned = _align_plan_to_deck(plan, brief, starting_profile)
+    table_verification = verify_final_native_tables(aligned, deck, figure_index)
+    table_summaries_by_slide = table_verification["summaries_by_slide"]
     roles = [s.get("role") for s in aligned]
     narrative_issues = []
     if roles and roles[0] != "cover" and not plan.get("allow_no_cover"):
@@ -661,6 +1026,36 @@ def run_finalize(
             warnings=plan_warns[:40],
         )
     )
+
+    chart_inputs = [
+        {"slide": int(slide.get("index") or index), "chart_type": (slide.get("chart") or {}).get("type") if isinstance(slide.get("chart"), dict) else None}
+        for index, slide in enumerate(plan.get("slides") or [], start=1)
+        if "chart" in slide and slide.get("chart") is not None
+    ]
+    checks.append(
+        _check(
+            "chart_policy",
+            "Unsupported native chart input is explicit; original registered figures remain supported",
+            "fail" if chart_inputs else "pass",
+            actual={"unsupported_charts": chart_inputs},
+            detail=(
+                "Native PowerPoint chart rendering is not implemented. Replace chart payloads with a registered original figure or a source-backed native table."
+                if chart_inputs
+                else "no native chart payloads requested"
+            ),
+        )
+    )
+    for item in chart_inputs:
+        exceptions.append(
+            exception(
+                "CHART_UNSUPPORTED",
+                f"Slide {item['slide']} contains a native chart request, but the template-native renderer does not implement PowerPoint charts; the payload was not rendered or silently discarded as a success.",
+                severity="error",
+                effect="plan_validation and chart_policy fail; final delivery remains partial.",
+                mitigation="Use `figure` with a registered original image, or provide exact structured values as a native `table`. Do not label an image as a native chart.",
+                where=f"slide {item['slide']}:chart",
+            )
+        )
 
     # ---- 5. content map / evidence integrity -------------------------------
     content_map: list[dict[str, Any]] = []
@@ -832,15 +1227,7 @@ def run_finalize(
                     }
                     for fig in figure_items(entry)
                 ],
-                "tables": [
-                    {
-                        "id": entry["table"].get("id"),
-                        "caption": norm_text(entry["table"].get("caption", "")),
-                        "rows": (entry["table"].get("max_rows") or 7) if entry["table"].get("id") in data_tables_by_id else None,
-                    }
-                    for _ in [0]
-                    if isinstance(entry.get("table"), dict)
-                ],
+                "tables": table_summaries_by_slide.get(pos, []),
                 "speaker_notes": deck_slide.get("notes", ""),
                 "notes_talk": notes_talk(deck_slide.get("notes")),
                 "notes_present": bool(deck_slide.get("notes")),
@@ -854,7 +1241,17 @@ def run_finalize(
 
         if not is_untouched:
             hay = _compact_cmp(" ".join(t.get("text", "") for t in deck_slide.get("texts", [])))
-            for field, text in list(visible_texts(entry, plan)) + list(table_cell_texts(entry)):
+            rendered_table_entry = entry
+            if isinstance(entry.get("table"), dict):
+                expected_table_rows, _expected_meta, expected_resolution = resolve_native_table(entry["table"], figure_index)
+                header_rows = int(expected_resolution.get("header_rows") or 0)
+                rendered_table_entry = dict(entry)
+                rendered_table_entry["table"] = dict(
+                    entry["table"],
+                    headers=list(expected_resolution.get("headers") or []),
+                    rows=list(expected_table_rows[header_rows:]),
+                )
+            for field, text in list(visible_texts(entry, plan)) + list(table_cell_texts(rendered_table_entry)):
                 if pos in omitted_figure_slides and (field.startswith("figure.") or field.startswith("extra_figures[")):
                     continue
                 key = _compact_cmp(text)
@@ -886,7 +1283,7 @@ def run_finalize(
     checks.append(
         _check(
             "numeric_audit",
-            "Every number shown on slides matches the cited evidence",
+            "Every audited numeric token is present in explicitly cited evidence",
             "pass" if vnum.get("unmatched", 0) == 0 else "fail",
             expected=0,
             actual=vnum.get("unmatched", 0),
@@ -1138,29 +1535,57 @@ def run_finalize(
             detail="; ".join(fig_issues + fig_warns) if (fig_issues or fig_warns) else ("all pictures uncropped with captions" if figure_slides else "no figures used"),
         )
     )
-    table_slides = []
-    table_issues = []
-    for s in deck.get("slides", []):
-        if s.get("has_table"):
-            table_slides.append(s["slide"])
-    for c in content_map:
-        planned_tables = c.get("tables") or []
-        if planned_tables and (c["slide"] > len(deck.get("slides", [])) or not deck["slides"][c["slide"] - 1].get("has_table")):
-            table_issues.append(f"slide {c['slide']}: planned native table is absent from the final PPTX")
-        for t in planned_tables:
-            tid = t.get("id")
-            if tid and tid not in data_tables_by_id and tid not in tables_by_id:
-                table_issues.append(f"slide {c['slide']}: table id '{tid}' is not traceable to a source table")
+    table_slides = list(table_verification.get("table_slides") or [])
+    table_issues = list(table_verification.get("issues") or [])
+    table_warnings = list(table_verification.get("warnings") or [])
     trunc_events = [e for e in event_source if e.get("kind") == "table_rows_truncated"]
+    table_detail_parts = [str(issue.get("message") or issue.get("code")) for issue in table_issues]
+    table_detail_parts.extend(str(warning.get("message") or warning.get("code")) for warning in table_warnings)
+    if not table_detail_parts:
+        if table_verification.get("excerpts"):
+            table_detail_parts.append(
+                "explicit excerpts verified: "
+                + ", ".join(
+                    f"slide {item['slide']} {item['table']} rows={item.get('selection', {}).get('source_row_indices')}"
+                    for item in table_verification["excerpts"]
+                )
+            )
+        elif table_slides:
+            table_detail_parts.append(
+                f"{table_verification.get('verified_count')}/{table_verification.get('planned_count')} planned native tables match final headers/rows/cells and captions on slides {table_slides}"
+            )
+        else:
+            table_detail_parts.append("no tables used")
     checks.append(
         _check(
             "table_policy",
-            "Tables are native/editable and traceable to source data",
-            ("fail" if table_issues else ("warn" if trunc_events else "pass")),
-            actual={"table_slides": table_slides, "truncated": trunc_events},
-            detail="; ".join(table_issues) if table_issues else (f"truncation disclosed for slides {[e.get('slide') for e in trunc_events]}" if trunc_events else (f"native tables on slides {table_slides}" if table_slides else "no tables used")),
+            "Planned native tables match final headers/rows/cells and captions; only explicit row selections may excerpt",
+            ("fail" if table_issues else ("warn" if table_warnings else "pass")),
+            actual={
+                "table_slides": table_slides,
+                "native_tables": table_verification.get("actual_count", 0),
+                "planned_tables": table_verification.get("planned_count", 0),
+                "verified_tables": table_verification.get("verified_count", 0),
+                "excerpts": table_verification.get("excerpts", []),
+                "truncated": trunc_events,
+                "mismatches": table_issues,
+                "warnings": table_warnings,
+                "summaries": [summary for pos in sorted(table_summaries_by_slide) for summary in table_summaries_by_slide[pos]],
+            },
+            detail="; ".join(table_detail_parts),
         )
     )
+    for issue in table_issues:
+        exceptions.append(
+            exception(
+                str(issue.get("code") or "TABLE_FINAL_MISMATCH"),
+                str(issue.get("message") or "Final native table differs from the plan."),
+                severity="error",
+                effect="table_policy fails and mechanical delivery remains partial.",
+                mitigation="Restore the planned cell/caption or declare an explicit row_indices/max_rows excerpt and rebuild; do not accept silent truncation.",
+                where=f"slide {issue.get('slide')}:table {issue.get('table')}",
+            )
+        )
 
     # ---- 10. static package QA (adapted qa_pptx) ---------------------------
     static_report = None
@@ -1454,36 +1879,7 @@ def run_finalize(
 
     # ---- 13. workorder coverage -------------------------------------------
     wo_instr = brief.get("workorder", {}).get("interpreted", {}).get("slide_instructions", [])
-    if wo_instr:
-        mapped_cr = {}
-        for cr in plan.get("change_requests") or []:
-            if isinstance(cr, dict):
-                iid = cr.get("instruction_id", cr.get("index"))
-                if iid is not None:
-                    mapped_cr[int(iid)] = cr
-        missing_cr = [it["index"] for it in wo_instr if int(it.get("index", 0)) not in mapped_cr]
-        declined_cr = [i for i, cr in mapped_cr.items() if str(cr.get("status", "")).lower() == "not_applicable"]
-        partial_cr = [i for i, cr in mapped_cr.items() if str(cr.get("status", "")).lower() == "partial"]
-        # An instruction that was never mapped or explicitly declined means the user's
-        # request was not fulfilled: that is a failed core check, not a warning.
-        if missing_cr or declined_cr:
-            cr_status = "fail"
-        elif partial_cr:
-            cr_status = "warn"
-        else:
-            cr_status = "pass"
-        checks.append(
-            _check(
-                "workorder_coverage",
-                "Every workorder instruction is mapped in change_requests and executed",
-                cr_status,
-                expected=len(wo_instr),
-                actual=len(mapped_cr),
-                detail=f"mapped={len(mapped_cr)}/{len(wo_instr)}; applied={sum(1 for cr in mapped_cr.values() if str(cr.get('status', '')).lower() == 'applied')}; partial={partial_cr}; not_applicable={declined_cr}" + (f"; unmapped={missing_cr}" if missing_cr else ""),
-            )
-        )
-    else:
-        checks.append(_check("workorder_coverage", "Workorder instruction coverage", "skipped", detail="no per-slide workorder instructions found"))
+    checks.append(_workorder_coverage_check(wo_instr, plan.get("change_requests") or []))
 
     # ---- 14. visible text filter ------------------------------------------
     leak_errors = [e for e in plan_errors if e.get("code") == "plan.internal_leak"]
@@ -1498,21 +1894,13 @@ def run_finalize(
     )
 
     # ---- 15. sentence: status derivation ----------------------------------
-    hard_ids = {"plan_validation", "slide_count", "template_inheritance", "placeholder_inheritance", "numeric_audit", "static_package_qa", "export_pdf", "edit_scope_preservation", "render_text_fidelity", "render_overflow_clipping"}
+    hard_ids = {"plan_validation", "slide_count", "template_inheritance", "placeholder_inheritance", "numeric_audit", "static_package_qa", "export_pdf", "edit_scope_preservation", "render_text_fidelity", "render_overflow_clipping", "chart_policy", "table_policy"}
     fails = [c for c in checks if c["status"] == "fail"]
     hard_fails = [c for c in fails if c["id"] in hard_ids]
     warns = [c for c in checks if c["status"] == "warn"]
     skipped = [c for c in checks if c["status"] == "skipped"]
     pptx_ok = pptx_path.is_file() and bool(deck.get("slide_count"))
-    if not pptx_ok:
-        status = "failed"
-        status_reason = "presentation.pptx missing or unreadable"
-    elif hard_fails or fails:
-        status = "partial"
-        status_reason = "Compliance failures: " + ", ".join(c["id"] for c in fails)
-    else:
-        status = "ok"
-        status_reason = "All core checks passed" + (f" with {len(warns)} warning(s)" if warns else "")
+    status, status_reason = _derive_delivery_status(checks, pptx_ok)
 
     # exceptions from checks -----------------------------------------------
     for c in fails:
@@ -1552,7 +1940,7 @@ def run_finalize(
     limitations = [
         "Numeric audit checks that every numeric token shown on a slide appears in the cited evidence text; it does not validate the scientific correctness of the interpretation.",
         "Visual checks are automated (geometry, text fidelity, fonts, image presence); design quality and figure readability still require human or agent visual inspection of preview PNGs.",
-        "Figure assets are extracted from PDF pages/embedded images; redrawn charts are only allowed when structured data rows are supplied (none are invented).",
+        "Native PowerPoint chart input is unsupported and raises CHART_UNSUPPORTED; original registered figures remain images, and structured table values remain editable native tables.",
     ]
     if not pdf_info.get("ok"):
         limitations.append("No rendered PDF/PNG preview is available in this run, so export-level checks were skipped (see exceptions).")
@@ -1599,16 +1987,23 @@ def run_finalize(
         },
     )
 
-    # deliverables inventory
+    # deliverables inventory: version snapshots are an allow-list, not an
+    # unfiltered directory scan.  The preflight normally catches orphans earlier.
     deliverables = []
+    indexed_version_artifacts = indexed_version_artifact_rels(versions, out)
     for p in sorted(out.rglob("*")):
         if not p.is_file():
             continue
         if p.name == "result.json" or p.name == "DELIVERY_NOTES.md":
             continue
         rel = p.relative_to(out).as_posix()
-        if rel.startswith("versions/") and p.suffix == ".pptx":
-            kind = "version_snapshot"
+        if rel.startswith("versions/"):
+            if rel not in indexed_version_artifacts:
+                # Fail rather than silently hiding a newly appeared orphan.  No
+                # automatic cleanup is attempted; the old file remains untouched.
+                from .versioning import VersionStorageError
+                raise VersionStorageError(f"unindexed version artifact cannot enter deliverables: {rel}", code="ORPHAN_VERSION_SNAPSHOT")
+            kind = "version_snapshot" if p.suffix.lower() == ".pptx" else "record_json"
         elif rel.startswith("preview/"):
             kind = "preview_png"
         elif p.suffix == ".pptx":
@@ -1658,15 +2053,7 @@ def run_finalize(
     hard_fails = [c for c in fails if c["id"] in hard_ids or c["id"] == "version_and_change_records"]
     warns = [c for c in checks if c["status"] == "warn"]
     skipped = [c for c in checks if c["status"] == "skipped"]
-    if not pptx_ok:
-        status = "failed"
-        status_reason = "presentation.pptx missing or unreadable"
-    elif fails:
-        status = "partial"
-        status_reason = "Compliance failures: " + ", ".join(c["id"] for c in fails)
-    else:
-        status = "ok"
-        status_reason = "All core checks passed" + (f" with {len(warns)} warning(s)" if warns else "")
+    status, status_reason = _derive_delivery_status(checks, pptx_ok)
     overall = "fail" if fails else ("pass_with_warnings" if warns else "pass")
     summary = {
         "pass": sum(1 for c in checks if c["status"] == "pass"),
@@ -1756,6 +2143,9 @@ def run_finalize(
         "case_id": brief.get("case_id"),
         "status": status,
         "status_reason": status_reason,
+        "mechanical_status": status,
+        "mechanical_status_reason": status_reason,
+        "visual_review": None,
         "partial_reasons": [c["id"] for c in fails] if status == "partial" else [],
         "editable_source": editable_source,
         "export_artifact": export_artifact,
@@ -1768,6 +2158,7 @@ def run_finalize(
                 "bullets": c.get("bullets", []),
                 "figures": [f.get("id") for f in c.get("figures", []) if f.get("id")],
                 "tables": [t.get("id") for t in c.get("tables", []) if t.get("id")],
+                "table_summaries": c.get("tables", []),
                 "notes_talk": c.get("notes_talk", ""),
                 "time_sec": c.get("time_sec"),
             }
@@ -1778,7 +2169,11 @@ def run_finalize(
         "exceptions": exceptions,
         "provenance": {
             "skill": {"name": "weekly-skill", "version": SKILL_VERSION, "dir": str(Path(__file__).resolve().parent.parent.parent)},
-            "generated_by": "academic-slides skill pipeline (scripts/ppt.py)",
+            "generated_by": (
+                "ppt.py review from saved delivery state (no PPTX rebuild, render, or version creation)"
+                if invocation == "review"
+                else ("ppt.py build no-op: fresh final checks on existing artifacts (no PPTX rebuild, render, version, or change round)" if invocation == "no-op" else "academic-slides skill pipeline (scripts/ppt.py build)")
+            ),
             "mode": mode,
             "mode_source": brief.get("mode_source"),
             "language": plan.get("language"),
@@ -1846,7 +2241,15 @@ def run_finalize(
             "evidence_refs": vstats.get("evidence_refs"),
             "unique_evidence": vstats.get("unique_evidence"),
             "figures_used": vstats.get("figures_used"),
-            "tables_used": vstats.get("tables_used"),
+            "tables_used": table_verification.get("actual_count", 0),
+            "tables_planned": table_verification.get("planned_count", 0),
+            "tables_verified": table_verification.get("verified_count", 0),
+            "table_cells": sum(
+                int(table.get("rows") or 0) * int(table.get("columns") or 0)
+                for summaries in table_summaries_by_slide.values()
+                for table in summaries
+                if table.get("rendered")
+            ),
             "numeric_checked": vnum.get("checked"),
             "numeric_matched": vnum.get("matched"),
             "numeric_match_rate": vnum.get("match_rate"),
@@ -1912,6 +2315,21 @@ def run_finalize(
     }
     if isinstance(result.get("metrics"), dict):
         result["metrics"]["compliance"] = dict(result["compliance_checks"]["summary"])
+
+    # Mechanical compliance and explicit visual inspection are independent channels.
+    # The visual state is always recomputed from current artifact bytes and the saved
+    # review record; a hand-edited result.json is never an input to this decision.
+    mechanical_status, mechanical_reason = _derive_delivery_status(checks_final, pptx_ok)
+    visual_state = visual_review_lib.evaluate_review(
+        work,
+        out,
+        actual_count,
+        review_path=review_path,
+        render_report=render_report or {},
+        write_template=True,
+    )
+    visual_review_lib.apply_to_result(result, visual_state, mechanical_status, mechanical_reason)
+
     write_json(out / "compliance_report.json", result["compliance_checks"])
     write_json(out / "result.json", result)
 
@@ -1925,6 +2343,10 @@ def _delivery_notes(brief: dict[str, Any], plan: dict[str, Any], result: dict[st
     lines.append(f"# Delivery notes — case `{result.get('case_id')}`")
     lines.append("")
     lines.append(f"- status: **{result.get('status')}** — {result.get('status_reason')}")
+    vr = result.get("visual_review") or {}
+    lines.append(f"- mechanical_status: **{result.get('mechanical_status')}** | visual_review: **{vr.get('status')}** ({vr.get('reason_code')})")
+    if vr.get("record_path"):
+        lines.append(f"- visual review record: `{vr.get('record_path')}`; reviewer: {vr.get('reviewer') or 'not supplied/validated'}")
     lines.append(f"- mode: {result.get('provenance', {}).get('mode')} | language: {result.get('provenance', {}).get('language')} | audience: {result.get('provenance', {}).get('audience') or 'n/a'}")
     lines.append(f"- deck: `presentation.pptx` ({len(deck.get('slides', []))} slides, {deck.get('slide_size_pt')} pt) — editable via PowerPoint / Keynote / LibreOffice / python-pptx")
     lines.append(f"- export: `presentation.pdf`" + (f" ({result['export_artifact'].get('pages')} pages, engine {result['export_artifact'].get('engine')})" if (result.get("export_artifact") or {}).get("exists") else " — NOT produced (see exceptions)"))
@@ -1960,8 +2382,10 @@ def _delivery_notes(brief: dict[str, Any], plan: dict[str, Any], result: dict[st
         lines.append("")
     lines.append("## Rebuild / revise")
     lines.append("")
-    lines.append("- From `/app`, edit `work/deck.json`, then run `python3 /skills/weekly-skill/scripts/ppt.py build`; the PPTX, PDF, previews and result records are regenerated together.")
-    lines.append("- To re-read the inputs or change template/deck overrides, run `python3 /skills/weekly-skill/scripts/ppt.py inspect` first, then revise `work/deck.json` and build again.")
-    lines.append("- Earlier PPTX and plan snapshots are kept in `versions/`; copy a snapshot aside before rebuilding. Every build writes a new version and page-level diff.")
+    lines.append("- From `/app`, edit `work/deck.json`, then run `python3 /skills/weekly-skill/scripts/ppt.py build`. An unchanged complete build safely re-finalizes without rewriting the PPTX or adding a version/change round; changed inputs are rebuilt.")
+    lines.append("- To re-read the inputs or change template/deck overrides, run `python3 /skills/weekly-skill/scripts/ppt.py inspect` first, then revise `work/deck.json` and build again. Use `build --rebuild` only to force a fresh render/version despite an unchanged fingerprint.")
+    lines.append("- Earlier PPTX and plan snapshots are kept in `versions/`; copy a snapshot aside before rebuilding. Only a real content build or explicit `--rebuild` writes a new version and page-level diff.")
+    lines.append("- After inspecting `preview/montage.png`, copy `work/visual-review.template.json` to `work/visual-review.json`, fill the actual review, and run `python3 /skills/weekly-skill/scripts/ppt.py review`. This recalculates final checks/result only: it never rebuilds the PPTX, rerenders, or creates a version.")
+    lines.append("- `build` ending in `status: partial` with `mechanical_status: ok` and `VISUAL_REVIEW_PENDING` is the normal intermediate state. Never invent a pass or hand-edit `result.json`; use `status: unavailable` plus `reason` when image review is impossible.")
     lines.append("")
     return "\n".join(lines)

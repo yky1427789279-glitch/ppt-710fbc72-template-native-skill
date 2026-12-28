@@ -25,6 +25,7 @@ from .core import (
 from .evidence import index_units_by_id, locator_string
 from .intake import iter_template_layouts, profile_template, summarize_deck
 from .plan import claim_visible, effective_bullets, figure_items, notes_talk, normalise_plan, slide_evidence_ids, visible_texts
+from .tables import resolve_native_table
 
 try:
     from PIL import Image, ImageStat
@@ -198,12 +199,36 @@ def _fit_title_size(text: str, box_w_emu: float, box_h_emu: float, base_size: fl
     width_pt = max(60.0, float(box_w_emu) / EMU_PER_PT - 16.0)
     height_pt = max(20.0, float(box_h_emu) / EMU_PER_PT - 8.0)
     size = float(base_size)
-    while size > 15.0:
+    while size > 20.0:
         lines = estimate_lines(text, width_pt, size)
         if lines * size * 1.2 * 1.05 <= height_pt:
             return round(size, 1)
         size -= 1.0
-    return 15.0
+    return 20.0
+
+
+def _callout_layout_metrics(text: str, content_w_emu: int, slide_h_emu: int, body_size: float) -> dict[str, Any]:
+    """Size a callout for its actual text-box padding, not line count alone.
+
+    LibreOffice honors the top/bottom margins and paragraph space-after.  Omitting
+    those heights can put the final wrapped line outside the visible callout band.
+    """
+    sentence = text_units(text) > 36
+    size = max(12.0, body_size * (0.82 if sentence else 0.95))
+    width_pt = max(60.0, (float(content_w_emu) / EMU_PER_PT) * 0.9)
+    # _add_textbox defaults: 0.04in top + 0.04in bottom, 4pt space-after.
+    needed_pt = estimate_paragraph_height(text, width_pt, size, line_spacing=1.0, space_after_pt=4.0) + 0.08 * 72.0 + 2.0
+    needed_h = int(needed_pt * EMU_PER_PT + 0.999)
+    cap_h = int(0.14 * slide_h_emu)
+    band_h = min(cap_h, max(int(0.06 * slide_h_emu), needed_h))
+    return {
+        "size_pt": size,
+        "band_h": band_h,
+        "needed_h": needed_h,
+        "cap_h": cap_h,
+        "overflow": needed_h > cap_h,
+        "sentence": sentence,
+    }
 
 
 def _set_title_text(slide, title: str, region: dict[str, Any], profile: dict[str, Any] | None, size_pt: float | None = None) -> Any:
@@ -464,7 +489,7 @@ def _bullet_display_text(bullet: dict[str, Any]) -> str:
 
 def fit_bullets(bullets: list[dict[str, Any]], box_w_emu: int, box_h_emu: int, base_pt: float, min_pt: float | None = None) -> dict[str, Any]:
     """Pick the largest font size (≤ base) that fits the box; report overflow."""
-    min_size = float(min_pt if min_pt is not None else max(12.0, round(base_pt * 0.74)))
+    min_size = float(min_pt if min_pt is not None else max(14.0, round(base_pt * 0.74)))
     usable_w = max(40.0, box_w_emu / EMU_PER_PT - 22)
     usable_h = max(30.0, box_h_emu / EMU_PER_PT - 16)
     texts = [("• " + _bullet_display_text(b)) if b.get("level", 0) == 0 else ("– " + _bullet_display_text(b)) for b in bullets]
@@ -688,47 +713,8 @@ def _add_footer_and_page_number(slide, config: dict[str, Any], regions: dict[str
 
 
 def _resolve_data_table(table_cfg: dict[str, Any], figure_index: dict[str, Any]) -> tuple[list[list[str]], dict[str, Any] | None, dict[str, Any]]:
-    """Return (rows incl. header, data_table_meta, info)."""
-    headers: list[str] = []
-    rows: list[list[str]] = []
-    meta = None
-    info: dict[str, Any] = {"truncated": False, "total_rows": None}
-    tid = table_cfg.get("id")
-    if tid:
-        for dt in figure_index.get("data_tables", []):
-            if dt["id"] == tid:
-                meta = dt
-                headers = list(dt.get("headers") or [])
-                rows = [list(r) for r in dt.get("rows") or []]
-                info["total_rows"] = len(rows)
-                break
-        if meta is None:
-            for t in figure_index.get("tables", []):
-                if t["id"] == tid and t.get("rows"):
-                    meta = t
-                    rows = [list(r) for r in t["rows"]]
-                    info["total_rows"] = len(rows)
-                    max_cols = max(len(r) for r in rows)
-                    rows = [r + [""] * (max_cols - len(r)) for r in rows]
-                    headers = rows[0] if rows else []
-                    rows = rows[1:]
-                    break
-    if not rows and table_cfg.get("rows"):
-        rows = [list(map(str, r)) for r in table_cfg["rows"]]
-        info["total_rows"] = len(rows)
-        if table_cfg.get("headers"):
-            headers = list(map(str, table_cfg["headers"]))
-        else:
-            headers = []
-    max_rows = int(table_cfg.get("max_rows") or 7)
-    if len(rows) > max_rows:
-        rows = rows[:max_rows]
-        info["truncated"] = True
-    if headers:
-        rows = [headers] + rows
-    max_cols = max((len(r) for r in rows), default=0)
-    rows = [r + [""] * (max_cols - len(r)) for r in rows]
-    return rows, meta, info
+    """Compatibility wrapper around the shared builder/validator/finalizer resolver."""
+    return resolve_native_table(table_cfg, figure_index)
 
 
 def _figure_dims(finfo: dict[str, Any]) -> tuple[float, float]:
@@ -921,9 +907,19 @@ def build_slide_content(
     if callout and callout.get("text"):
         callout_text = norm_text(callout["text"])
         # short key number -> bold headline; sentence (limit, next step, takeaway) -> regular note
-        callout_sentence = text_units(callout_text) > 36
-        callout_size = max(12.0, body_size * (0.82 if callout_sentence else 0.95))
-        callout_band_h = int(min(0.14 * H, max(0.06 * H, 0.048 * H * estimate_lines(callout_text, (content[2] / EMU_PER_PT) * 0.9, callout_size))))
+        metrics = _callout_layout_metrics(callout_text, content[2], H, body_size)
+        callout_size = metrics["size_pt"]
+        callout_band_h = metrics["band_h"]
+        slide_events["autofit"].append({
+            "field": "callout",
+            "size_pt": callout_size,
+            "band_h": callout_band_h,
+            "needed_h": metrics["needed_h"],
+            "overflow": metrics["overflow"],
+        })
+        if metrics["overflow"]:
+            slide_events["warnings"].append("Callout text still exceeds its maximum band height; shorten the callout or move detail to notes.")
+            events.append({"kind": "text_overflow_risk", "slide": page_no, "field": "callout", "size_pt": callout_size})
         callout_rect = [content[0], content[1] + content[3] - callout_band_h, content[2], callout_band_h]
         tint = _blend_hex(accent, "FFFFFF", 0.86)
         band = slide.shapes.add_shape(MSO_SHAPE.ROUNDED_RECTANGLE, Emu(callout_rect[0]), Emu(callout_rect[1]), Emu(callout_rect[2]), Emu(callout_band_h))
@@ -940,7 +936,7 @@ def build_slide_content(
             slide,
             [callout_rect[0] + int(0.01 * W), callout_rect[1], callout_rect[2] - int(0.02 * W), callout_band_h],
             "CALLOUT_key_number",
-            [{"text": callout_text, "size": callout_size, "bold": not callout_sentence, "color": dark, "align": "left"}],
+            [{"text": callout_text, "size": callout_size, "bold": not metrics["sentence"], "color": dark, "align": "left"}],
             anchor="middle",
         )
         content = [content[0], content[1], content[2], content[3] - callout_band_h - int(0.008 * H)]
@@ -1153,9 +1149,10 @@ def build_slide_content(
             table_top = media_rect[1] + cap_h
             table_h = max(int(0.15 * H), media_rect[3] - cap_h)
             n_rows, n_cols = len(rows), len(rows[0])
+            table_id = str(tab_cfg.get("id") or f"inline-slide-{page_no}")
             row_h = int(min(0.09 * H, table_h / n_rows))
             table = slide.shapes.add_table(n_rows, n_cols, Emu(media_rect[0]), Emu(table_top), Emu(media_rect[2]), Emu(row_h * n_rows))
-            _set_name(table, f"TABLE_{(tab_cfg.get('id') or 'inline')[:24]}")
+            _set_name(table, f"TABLE_{table_id[:80]}")
             tbl = table.table
             try:
                 tbl.first_row = True
@@ -1174,7 +1171,7 @@ def build_slide_content(
                     max_cell_units = max(max_cell_units, text_units(str(c)))
             per_col_units = max(4.0, col_w / EMU_PER_PT / 10.0)
             est_lines = max(1.0, max_cell_units / per_col_units)
-            cell_size = max(8.0, min(15.5, (row_h / EMU_PER_PT / est_lines) * 0.62))
+            cell_size = max(10.0, min(15.5, (row_h / EMU_PER_PT / est_lines) * 0.62))
             for i, r in enumerate(rows):
                 try:
                     tbl.rows[i].height = Emu(row_h)
@@ -1201,14 +1198,38 @@ def build_slide_content(
                 _add_textbox(
                     slide,
                     cap_rect,
-                    "CAPTION_" + (tab_cfg.get("id") or "table"),
+                    "CAPTION_" + table_id,
                     [{"text": caption_text, "size": 11.0, "color": COLOR_CAPTION, "align": "left", "line_spacing": 1.0}],
                     anchor="middle",
                     margins_in=(0.02, 0.01, 0.02, 0.01),
                 )
             if tinfo.get("truncated"):
-                slide_events["warnings"].append(f"Table shows first {len(rows) - (1 if rows else 0)} of {tinfo.get('total_rows')} rows; disclose truncation in notes.")
-                events.append({"kind": "table_rows_truncated", "slide": page_no, "shown": len(rows) - 1, "total": tinfo.get("total_rows")})
+                shown = int(tinfo.get("shown_rows") or 0)
+                total = tinfo.get("total_rows")
+                slide_events["warnings"].append(
+                    f"Table {table_id} uses explicit {tinfo.get('selection', {}).get('mode')} selection: "
+                    f"{shown} of {total} source data rows; final cells are checked against that selection."
+                )
+                events.append(
+                    {
+                        "kind": "table_rows_truncated",
+                        "slide": page_no,
+                        "table": table_id,
+                        "shown": shown,
+                        "total": total,
+                        "explicit_excerpt": True,
+                        "selection": tinfo.get("selection") or {},
+                    }
+                )
+            if tinfo.get("errors"):
+                events.append(
+                    {
+                        "kind": "table_selection_invalid",
+                        "slide": page_no,
+                        "table": table_id,
+                        "errors": list(tinfo.get("errors") or []),
+                    }
+                )
             slide_events["fields"].append("table")
         else:
             slide_events["warnings"].append(f"Table {tab_cfg.get('id')} resolved no rows; nothing placed.")
