@@ -54,6 +54,31 @@ from .versioning import indexed_version_artifact_rels, load_change_records, stri
 from .tables import compare_native_cells, resolve_native_table
 from . import visual_review as visual_review_lib
 
+try:  # additive audits; a missing module must never break a delivery
+    from . import batch_audit as batch_audit_lib
+except Exception:  # pragma: no cover
+    batch_audit_lib = None  # type: ignore
+
+try:
+    from . import gold as gold_lib
+except Exception:  # pragma: no cover
+    gold_lib = None  # type: ignore
+
+try:
+    from . import contract_map as contract_map_lib
+except Exception:  # pragma: no cover
+    contract_map_lib = None  # type: ignore
+
+try:
+    from . import result_enrich as enrich_lib
+except Exception:  # pragma: no cover
+    enrich_lib = None  # type: ignore
+
+try:
+    from .policy import load_policy as _load_policy
+except Exception:  # pragma: no cover
+    _load_policy = None  # type: ignore
+
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9._%-]+|[\u4e00-\u9fff]|\d+(?:\.\d+)?%?")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
@@ -219,6 +244,7 @@ def inspect_final_deck(pptx_path: str | Path) -> dict[str, Any]:
         texts: list[dict[str, Any]] = []
         pics: list[dict[str, Any]] = []
         has_table = False
+        charts: list[dict[str, Any]] = []
         for shape in slide.shapes:
             item: dict[str, Any] = {
                 "name": shape.name,
@@ -270,6 +296,20 @@ def inspect_final_deck(pptx_path: str | Path) -> dict[str, Any]:
                 item["picture"] = pic
             except Exception:
                 pass
+            try:
+                if getattr(shape, "has_chart", False):
+                    chart = shape.chart
+                    charts.append(
+                        {
+                            "name": shape.name,
+                            "chart_type": str(getattr(chart, "chart_type", "") or ""),
+                            "series": len(list(getattr(chart, "series", []) or [])),
+                            "box": item.get("box"),
+                        }
+                    )
+                    item["chart"] = charts[-1]
+            except Exception:
+                pass
             shapes.append(item)
         notes = ""
         try:
@@ -294,6 +334,7 @@ def inspect_final_deck(pptx_path: str | Path) -> dict[str, Any]:
                 "texts": texts,
                 "pictures": pics,
                 "has_table": has_table,
+                "charts": charts,
                 "notes": notes,
                 "notes_len": len(notes),
                 "shape_names": [s.name for s in slide.shapes],
@@ -1910,6 +1951,208 @@ def run_finalize(
         )
     )
 
+    # ---- 14b. additive audits (warn-only, never change status) ------------
+    preflight_report: dict[str, Any] | None = None
+    try:
+        preflight_file = work / "preflight_report.json"
+        if preflight_file.is_file():
+            preflight_report = read_json(preflight_file)
+        elif (work / "deck.json").is_file():
+            from . import preflight as preflight_lib
+
+            preflight_report = preflight_lib.run_preflight(work=work)
+    except Exception:
+        preflight_report = None
+
+    policy: dict[str, Any] | None = None
+    if _load_policy is not None:
+        try:
+            policy = _load_policy()
+        except Exception:
+            policy = None
+    batch_audit_result: dict[str, Any] | None = None
+    if batch_audit_lib is not None:
+        try:
+            batch_audit_result = batch_audit_lib.run_batch_audit(
+                pptx_path=pptx_path,
+                template_profile=template_profile,
+                template_map=template_map,
+                render_report=render_report,
+                policy=policy,
+                out_dir=out,
+            )
+        except Exception as audit_exc:  # pragma: no cover - defensive
+            batch_audit_result = None
+            exceptions.append(
+                exception(
+                    "BATCH_AUDIT_UNAVAILABLE",
+                    f"Geometry/typography audit could not run: {type(audit_exc).__name__}",
+                    severity="warning",
+                    effect="Geometry uniformity, font ladder and contrast measurements are not reported.",
+                    mitigation="The mechanical compliance checks remain authoritative; rerun build to retry the audit.",
+                    where="finalize",
+                )
+            )
+    if batch_audit_result is not None:
+        finding_counts: dict[str, int] = {}
+        for finding in batch_audit_result.get("findings") or []:
+            fid = str((finding or {}).get("id"))
+            finding_counts[fid] = finding_counts.get(fid, 0) + 1
+
+        def _audit_check(cid: str, title: str, ids: set[str], ok_detail: str) -> dict[str, Any]:
+            hits = {key: value for key, value in finding_counts.items() if key in ids}
+            detail = (
+                f"{sum(hits.values())} warn-level finding(s): " + ", ".join(f"{k}×{v}" for k, v in sorted(hits.items()))
+                if hits
+                else ok_detail
+            )
+            return _check(cid, title, "warn" if hits else "pass", actual=hits or None, detail=detail)
+
+        checks.append(
+            _audit_check(
+                "batch_consistency",
+                "Title, footer, page-number and slide-size geometry is uniform across content slides",
+                {"title_rect_deviation", "footer_rect_deviation", "slide_number_rect_deviation", "slide_size_mismatch", "empty_placeholder_residue"},
+                "uniform within the 1% geometry tolerance",
+            )
+        )
+        checks.append(
+            _audit_check(
+                "font_size_floor",
+                "Explicit run sizes respect the layout-policy floors and the title line limit",
+                {
+                    "title_font_below_floor", "body_font_below_floor", "caption_font_below_floor",
+                    "label_font_below_floor", "table_font_below_floor", "title_line_overflow",
+                },
+                "no run below the policy floors and no title above the line limit",
+            )
+        )
+        checks.append(
+            _audit_check(
+                "contrast_policy",
+                "Text/background contrast meets the layout-policy ratio",
+                {"contrast_below_threshold"},
+                "every measured pair meets its threshold",
+            )
+        )
+        checks.append(
+            _audit_check(
+                "figure_geometry",
+                "Placed figures keep their aspect ratio and minimum short side",
+                {"image_aspect_deviation", "figure_below_min_short_side"},
+                "aspect within tolerance and short side above the floor",
+            )
+        )
+
+    chart_inventory = [
+        {"slide": int(s.get("slide") or 0), "charts": s.get("charts") or []}
+        for s in (deck.get("slides") or [])
+        if s.get("charts")
+    ]
+    chart_total = sum(len(item["charts"]) for item in chart_inventory)
+    checks.append(
+        _check(
+            "native_chart_inventory",
+            "Native PowerPoint chart objects in the delivered deck are disclosed",
+            "warn" if chart_inventory else "pass",
+            actual={"slides": [item["slide"] for item in chart_inventory], "charts": chart_total} if chart_inventory else 0,
+            detail=(
+                "native chart object(s) are present in the delivered deck; they are preserved as-is and their data "
+                "is not re-rendered or re-verified by this skill"
+                if chart_inventory
+                else "no native chart objects in the delivered deck"
+            ),
+        )
+    )
+    if chart_inventory:
+        exceptions.append(
+            exception(
+                "NATIVE_CHART_PRESERVED",
+                (
+                    f"{chart_total} native chart object(s) on slide(s) "
+                    f"{[item['slide'] for item in chart_inventory]} are preserved; chart data is not audited."
+                ),
+                severity="warning",
+                effect="chart values, axis scaling and series labels are not verified against the source.",
+                mitigation="Open the chart in PowerPoint to confirm its data range, or replace it with a registered figure or a source-backed native table.",
+                where="finalize",
+            )
+        )
+
+    page_gold_entries: list[dict[str, Any]] = []
+    page_gold_path: str | None = None
+    ghost_deck_path: str | None = None
+    gold_findings: list[dict[str, Any]] = []
+    if gold_lib is not None:
+        try:
+            evidence_lookup: dict[str, str] = {}
+            for entry in content_map:
+                for item in entry.get("evidence") or []:
+                    if isinstance(item, dict) and item.get("id"):
+                        evidence_lookup[str(item["id"])] = str(item.get("locator") or "")
+            # Per-page numeric verification is real audit data, so attach it to the page
+            # entry before the gold standard reads it.
+            per_slide_numeric = {
+                int(a.get("slide") or 0): a
+                for a in (vnum.get("per_slide") or [])
+                if isinstance(a, dict)
+            }
+            for entry in content_map:
+                stats = per_slide_numeric.get(int(entry.get("slide") or 0))
+                if stats:
+                    entry["numeric_audit"] = {
+                        "checked": stats.get("checked"),
+                        "matched": stats.get("matched"),
+                        "unmatched": stats.get("unmatched"),
+                    }
+            page_gold_entries = gold_lib.build_page_gold(
+                plan=plan,
+                content_map=content_map,
+                result_slides=None,
+                policy=policy,
+                evidence_lookup=evidence_lookup or None,
+                batch_audit=batch_audit_result,
+                claim_entries=claim_entries,
+            )
+            page_gold_path = gold_lib.write_page_gold(out, page_gold_entries)
+            ghost_deck_path = gold_lib.write_ghost_deck(out, plan, content_map)
+            gold_findings = gold_lib.title_and_language_findings(
+                plan=plan, content_map=content_map, language=plan.get("language")
+            )
+        except Exception as gold_exc:  # pragma: no cover - defensive
+            page_gold_entries = []
+            gold_findings = []
+            exceptions.append(
+                exception(
+                    "PAGE_GOLD_UNAVAILABLE",
+                    f"Per-page gold standard could not be produced: {type(gold_exc).__name__}",
+                    severity="warning",
+                    effect="result.json carries no per-page acceptance block.",
+                    mitigation="The compliance checks and evidence map remain authoritative.",
+                    where="finalize",
+                )
+            )
+    title_findings = [f for f in gold_findings if str(f.get("id")) == "action_titles"]
+    language_findings = [f for f in gold_findings if str(f.get("id")) == "language_matches_task"]
+    checks.append(
+        _check(
+            "action_titles",
+            "Content-page titles state a claim rather than a bare topic label",
+            "warn" if title_findings else "pass",
+            actual=[str(f.get("actual")) for f in title_findings][:10] or None,
+            detail="; ".join(str(f.get("message")) for f in title_findings[:5]) or "no bare topic-label titles",
+        )
+    )
+    checks.append(
+        _check(
+            "language_matches_task",
+            "Visible slide language matches the interpreted task language",
+            "warn" if language_findings else "pass",
+            actual=[str(f.get("actual")) for f in language_findings][:5] or None,
+            detail="; ".join(str(f.get("message")) for f in language_findings[:3]) or "visible text matches the requested language",
+        )
+    )
+
     # ---- 15. sentence: status derivation ----------------------------------
     hard_ids = {"plan_validation", "slide_count", "template_inheritance", "placeholder_inheritance", "numeric_audit", "static_package_qa", "export_pdf", "edit_scope_preservation", "render_text_fidelity", "render_overflow_clipping", "chart_policy", "table_policy"}
     fails = [c for c in checks if c["status"] == "fail"]
@@ -1923,7 +2166,12 @@ def run_finalize(
     for c in fails:
         exceptions.append(exception("CHECK_FAILED:" + c["id"], c.get("detail", "")[:400] or c["title"], severity="error", effect="Delivery is marked partial until resolved.", mitigation="Fix the underlying issue and rerun build/export/finalize.", where="compliance"))
     for c in warns:
-        if c["id"] in {"render_fonts", "footer_and_page_numbers", "render_text_fidelity", "render_overflow_clipping", "narrative_roles", "story_contract", "workorder_coverage", "time_budget"}:
+        if c["id"] in {
+            "render_fonts", "footer_and_page_numbers", "render_text_fidelity", "render_overflow_clipping",
+            "narrative_roles", "story_contract", "workorder_coverage", "time_budget",
+            "batch_consistency", "font_size_floor", "contrast_policy", "figure_geometry",
+            "action_titles", "language_matches_task", "native_chart_inventory",
+        }:
             exceptions.append(exception("CHECK_WARN:" + c["id"], c.get("detail", "")[:400] or c["title"], severity="warning", effect="Review before delivery.", mitigation="Adjust the plan/template or disclose in notes.", where="compliance"))
     exceptions = dedupe_exceptions(exceptions)
 
@@ -2313,6 +2561,114 @@ def run_finalize(
         "deliverables": deliverables,
     }
 
+    # ---- additive result enrichment (never changes status) ----------------
+    contract_fields_all: list[str] = []
+    for f in list(brief.get("output_contract") or []) + OUTPUT_CONTRACT_FIELDS:
+        if str(f).strip() and str(f) not in contract_fields_all:
+            contract_fields_all.append(str(f))
+    if enrich_lib is not None:
+        try:
+            result["slides"] = enrich_lib.extend_slides(result.get("slides"), content_map, page_gold=page_gold_entries)
+        except Exception:
+            pass
+        try:
+            result["template_rule_map"] = enrich_lib.build_template_rule_map(
+                template_map, template_profile, content_map, batch_audit=batch_audit_result
+            )
+        except Exception:
+            result["template_rule_map"] = []
+        try:
+            result["font_color_layout_mapping"] = enrich_lib.build_font_color_layout_mapping(
+                template_profile,
+                batch_audit=batch_audit_result,
+                policy=policy,
+                template_map=template_map,
+                slide_count=actual_count,
+            )
+        except Exception:
+            pass
+        try:
+            result["element_coverage"] = enrich_lib.build_element_coverage(
+                checks=checks,
+                plan=plan,
+                content_map=content_map,
+                export_ok=bool(pdf_ok),
+                batch_audit=batch_audit_result,
+                notes_missing=notes_missing,
+                figures_used=int(vstats.get("figures_used") or 0),
+                tables_used=int(table_verification.get("actual_count", 0) or 0),
+                evidence_refs=int(vstats.get("evidence_refs") or 0),
+            )
+        except Exception:
+            pass
+    result["layout_policy"] = policy or {}
+    result["layout_policy_version"] = str((policy or {}).get("version") or "unknown")
+    result["native_chart_inventory"] = chart_inventory
+    if batch_audit_result is not None:
+        result["geometry_consistency"] = batch_audit_result.get("geometry_consistency") or {}
+        result["geometry_report"] = {
+            "path": batch_audit_result.get("report_path"),
+            "all_pass": batch_audit_result.get("all_pass"),
+            "batch_consistency": batch_audit_result.get("batch_consistency"),
+            "findings": len(batch_audit_result.get("findings") or []),
+        }
+        result["font_audit"] = batch_audit_result.get("font_audit") or {}
+        result["contrast_audit"] = batch_audit_result.get("contrast") or {}
+    if page_gold_entries:
+        result["page_gold_standard"] = page_gold_entries
+    if page_gold_path:
+        result["page_gold_path"] = page_gold_path
+    if ghost_deck_path:
+        result["ghost_deck"] = ghost_deck_path
+    if isinstance(preflight_report, dict):
+        result["preflight"] = {
+            "path": str(work / "preflight_report.json"),
+            "spec_preflight": preflight_report.get("spec_preflight"),
+            "ok": preflight_report.get("ok"),
+            "warnings": preflight_report.get("warnings") or [],
+            "checks": [
+                {"id": c.get("id"), "status": c.get("status"), "detail": c.get("detail")}
+                for c in (preflight_report.get("checks") or [])
+                if isinstance(c, dict)
+            ],
+            "note": "advisory plan preflight; it never blocks a build and never changes status",
+        }
+
+    contract_resolution: dict[str, Any] | None = None
+    if contract_map_lib is not None:
+        try:
+            artifacts = {
+                "geometry_report": batch_audit_result,
+                "page_gold": {"path": page_gold_path, "slides": len(page_gold_entries)} if page_gold_path else None,
+                "font_audit": (batch_audit_result or {}).get("font_audit"),
+                "preflight": preflight_report,
+                "template_path": (brief.get("template") or {}).get("path"),
+                "starting_deck_path": (brief.get("starting_deck") or {}).get("path"),
+            }
+            contract_resolution = contract_map_lib.resolve_contract_fields(
+                contract_fields_all, result=result, artifacts=artifacts
+            )
+            for field, value in (contract_resolution.get("values") or {}).items():
+                if field in result or value is None:
+                    continue
+                result[field] = value
+            result["null_reasons"] = contract_resolution.get("null_reasons") or {}
+            result["contract_field_sources"] = contract_resolution.get("sources") or {}
+            if "output_contract" not in contract_fields_all:
+                result["output_contract"] = contract_resolution.get("mirror") or {}
+        except Exception as contract_exc:  # pragma: no cover - defensive
+            contract_resolution = None
+            exceptions.append(
+                exception(
+                    "CONTRACT_RESOLVER_UNAVAILABLE",
+                    f"Contract field resolver could not run: {type(contract_exc).__name__}",
+                    severity="warning",
+                    effect="Unknown contract fields fall back to null with a disclosed reason.",
+                    mitigation="The presence-only contract check remains authoritative.",
+                    where="finalize",
+                )
+            )
+
     # contract self-check — honour the case's own output_contract (list or dict) and
     # keep the seven default root fields as well.
     contract_fields: list[str] = []
@@ -2351,6 +2707,53 @@ def run_finalize(
     }
     if isinstance(result.get("metrics"), dict):
         result["metrics"]["compliance"] = dict(result["compliance_checks"]["summary"])
+
+    # ---- uncertainty taxonomy (the three required classes) ----------------
+    if enrich_lib is not None:
+        try:
+            extra_detail: list[dict[str, Any]] = []
+            if batch_audit_result is not None and not batch_audit_result.get("all_pass", True):
+                extra_detail.append({
+                    "category": "cannot_judge",
+                    "note": (
+                        f"Geometry/typography audit reported {len(batch_audit_result.get('findings') or [])} "
+                        "warn-level finding(s); see geometry-report.json."
+                    ),
+                    "source": "batch_audit",
+                })
+            ea_sub = ((batch_audit_result or {}).get("font_audit") or {}).get("ea_substitution")
+            if ea_sub:
+                extra_detail.append({
+                    "category": "cannot_judge",
+                    "note": (
+                        "CJK glyphs were rendered with a substituted font in the exported PDF; the PPTX keeps "
+                        "the theme font names, so check line breaks in the export."
+                    ),
+                    "source": "batch_audit.font_audit",
+                })
+            for finding in list(title_findings) + list(language_findings):
+                message = str((finding or {}).get("message") or "").strip()
+                if message:
+                    extra_detail.append({"category": "cannot_judge", "note": message, "source": "gold"})
+            missing_information: list[str] = []
+            if not plan.get("time_budget_sec"):
+                missing_information.append("no total presentation duration was supplied, so per-slide pacing was not constrained")
+            if not (brief.get("template") or {}).get("path"):
+                missing_information.append("no target template was supplied; a neutral default template was generated")
+            if mode in {"edit", "adapt"} and not (brief.get("starting_deck") or {}).get("path"):
+                missing_information.append("no starting deck was supplied for an edit/adapt request")
+            if not brief.get("case_id"):
+                missing_information.append("case.json carried no case identifier")
+            for question in brief.get("open_questions") or []:
+                missing_information.append(f"open workorder question: {question}")
+            taxonomy = enrich_lib.categorise_uncertainty(
+                uncertainty, extra_detail=extra_detail, missing_information=missing_information
+            )
+            result["uncertainty"] = taxonomy["uncertainty"]
+            result["uncertainty_detail"] = taxonomy["uncertainty_detail"]
+            result["missing_information"] = taxonomy["missing_information"]
+        except Exception:
+            pass
 
     # Mechanical compliance and explicit visual inspection are independent channels.
     # The visual state is always recomputed from current artifact bytes and the saved

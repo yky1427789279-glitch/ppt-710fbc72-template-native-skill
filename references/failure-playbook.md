@@ -98,6 +98,21 @@ The core sequence is `inspect → build`; `review` is optional visual metadata. 
 
 `review --review PATH` can select an alternate record. Every review reuses `work/delivery_state.json` and saved validation/render reports, recalculates final checks against current bytes, and rewrites result/report outputs only. It does not rewrite PPTX, rerender, or create version/change rounds. Verify artifact/version hashes when diagnosing unexpected mutation. Missing/invalid visual records are accepted as non-blocking metadata (review still returns zero when root is ok/partial); an explicit unresolved visual `error` keeps root `partial`. Existing edit/adapt preservation behavior remains mechanical and independent of visual acceptance.
 
+## Preflight and 2.3.0 audits
+
+| Symptom | Meaning | Recovery |
+|---|---|---|
+| `preflight: SPEC_PREFLIGHT_WARN` | The plan has a structural problem that will not fail the build but will weaken the deck | Read `work/preflight_report.json` → `next_actions`, fix `deck.json` in the same turn as the build. Preflight is advisory: it never blocks and always exits 0. |
+| `preflight` lists `evidence_locators` / `numeric_sources` | A page or a numeric field carries no locator | Add the real `source` (page, section, figure/table label, filename or ≥14-character quote). Never invent a locator to silence the check. |
+| `preflight` lists `registered_assets` | A referenced figure/table ID is not in `work/figure_index.json` | Use an ID from the index, or an inline native table with its own source. Do not rename an asset to make it resolve. |
+| `preflight` lists `instruction_records` | A workorder instruction has no complete `applied` record | Inspect the slide and write the real `status`, `how`/`note` and `slides`. A `mapped` or `partial` record that is honest is better than a fake `applied`. |
+| `batch_consistency` / `figure_geometry` warn | Title, footer, page-number rectangles, slide size, image aspect or minimum short side deviate | Read `geometry-report.json`. Fix the plan (fewer/fitted elements, correct layout) rather than editing the template geometry. |
+| `font_size_floor` warn | A run is below the policy floor or a title exceeds the line limit | Shorten or reallocate the content. Do not lower the floor and do not rely on autofit shrinking below `assets/layout-policy.json`. |
+| `contrast_policy` warn | A measured text/background pair is below its threshold | The renderer already darkens/lightens text colour to the policy ratio; a remaining warning means the pair is inherited from the template or from an untouched slide. Disclose it, or change the fill rather than the geometry. |
+| `ea_font_substituted` (informational) | CJK glyphs in the exported PDF were rendered by a substituted font | Check line breaks, glyph widths and pagination in the exported PDF. The PPTX keeps the theme font names; this is disclosed in `font_audit.ea_substitution`. |
+| `native_chart_inventory` warn | Native PowerPoint chart objects exist in the delivered deck | They are preserved from the starting deck and their data is not re-verified. Open the chart to confirm its data range, or replace it with a registered figure or a source-backed native table. A newly requested plan-level `chart` is different: it fails with `CHART_UNSUPPORTED`. |
+| A `page-gold.json` check is `not_executed` | The rule could not be measured for that page (no object, no measured pair, no per-page data) | Read the `uncertainty` field of that check. Do not treat it as a pass, and do not hand-edit the gold standard. |
+
 ## Delivery priorities under time pressure
 
 1. Satisfy explicit workorder and locked-slide constraints.

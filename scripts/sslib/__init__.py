@@ -11,6 +11,12 @@ Modules:
     render       LibreOffice PDF export, PNG previews, PDF inspection
     finalize     compliance checks and result.json assembly
     static_qa    adapted static PPTX package QA (from academic-ppt-cn qa_pptx.py)
+    policy       layout-policy asset loading (fonts, contrast, geometry tolerances)
+    preflight    cheap advisory plan validation before any rendering
+    batch_audit  batch geometry/typography/contrast audit over the final PPTX
+    gold         per-page gold standard and ghost deck
+    contract_map contract-field resolution and null reasons
+    result_enrich additive result.json enrichment (rule map, coverage, taxonomy)
 """
 
-__version__ = "2.2.0"
+__version__ = "2.3.0"

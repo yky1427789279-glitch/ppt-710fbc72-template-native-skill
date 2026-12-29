@@ -2056,6 +2056,7 @@ def cmd_review(args) -> int:
 # ---------------------------------------------------------------------------
 
 BINARY_SUFFIXES = {".pptx", ".pdf", ".docx", ".xlsx", ".png", ".jpg", ".jpeg", ".gif", ".zip", ".tgz", ".pyc", ".woff", ".ttf"}
+TEXT_SUFFIXES = {".md", ".py", ".json", ".txt", ".yml", ".yaml"}
 
 
 def cmd_check_package(args) -> int:
@@ -2071,11 +2072,19 @@ def cmd_check_package(args) -> int:
         if size > 500 * 1024:
             issues.append(f"file exceeds 500KB: {p.relative_to(root)} ({size} B)")
         try:
-            p.read_bytes().decode("utf-8")
+            text = p.read_bytes().decode("utf-8")
         except UnicodeDecodeError:
             issues.append(f"non-UTF-8/binary file: {p.relative_to(root)}")
+            text = None
         if p.suffix.lower() in BINARY_SUFFIXES:
             issues.append(f"binary/office file not allowed in submission: {p.relative_to(root)}")
+        elif p.suffix.lower() not in TEXT_SUFFIXES:
+            issues.append(f"non-text extension not allowed in submission: {p.relative_to(root)}")
+        if text is not None and p.suffix.lower() == ".py":
+            try:
+                compile(text, str(p), "exec")
+            except SyntaxError as exc:
+                issues.append(f"python syntax error in {p.relative_to(root)}: line {exc.lineno}: {exc.msg}")
     if len(files) > 50:
         issues.append(f"too many files: {len(files)} > 50")
     if total > 2 * 1024 * 1024:
@@ -2093,6 +2102,11 @@ def cmd_check_package(args) -> int:
         for section in ("好任务", "好作品", "好效果"):
             if section not in stext:
                 issues.append(f"SUBMISSION.md missing section: {section}")
+    github_url = root / "GITHUB_URL.txt"
+    if not github_url.is_file():
+        issues.append("GITHUB_URL.txt missing (public repository URL for the +5 ecosystem credit)")
+    elif not github_url.read_text(encoding="utf-8", errors="replace").strip():
+        issues.append("GITHUB_URL.txt is empty")
     for p in files:
         if p.suffix.lower() in {".md", ".txt", ".json", ".py", ".yml", ".yaml"} and p.stat().st_size < 2_000_000:
             t = p.read_text(encoding="utf-8", errors="ignore")
@@ -2105,7 +2119,7 @@ def cmd_check_package(args) -> int:
         for i in issues:
             print(f"    - {i}")
         return 1
-    print("  PASSED: text-only, size/file limits, SKILL.md frontmatter (name + description ≤ 500), SUBMISSION.md sections, no credential literals")
+    print("  PASSED: text-only extensions, UTF-8, size/file limits, python syntax, SKILL.md frontmatter (name + description ≤ 500), SUBMISSION.md sections, GITHUB_URL.txt, no credential literals")
     return 0
 
 
@@ -2113,9 +2127,29 @@ def cmd_check_package(args) -> int:
 # main
 # ---------------------------------------------------------------------------
 
+def cmd_preflight(args) -> int:
+    work_dir = Path(args.work) if args.work else Path("/app/work")
+    deck_path = Path(args.deck) if args.deck else work_dir / "deck.json"
+    try:
+        from sslib import preflight as preflight_lib
+    except Exception as exc:  # pragma: no cover - defensive
+        print(f"preflight: unavailable ({type(exc).__name__}); continuing without it")
+        return 0
+    report = preflight_lib.run_preflight(work=work_dir, deck_path=deck_path)
+    print(f"preflight: {report.get('spec_preflight')} ({len(report.get('warnings') or [])} warning(s))")
+    for check in report.get("checks") or []:
+        if check.get("status") != "pass":
+            print(f"  - {check.get('id')}: {check.get('detail')}")
+    for action in (report.get("next_actions") or [])[:10]:
+        print(f"  fix: {action}")
+    print(f"  report: {report.get('report_path')}")
+    print("  advisory only: preflight never blocks a build and always exits 0")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     stdout_utf8()
-    p = argparse.ArgumentParser(prog="ppt.py", description="weekly-skill: paper -> editable academic deck on your template (inspect, build, hash-bound visual review).")
+    p = argparse.ArgumentParser(prog="ppt.py", description="weekly-skill: paper -> editable academic deck on your template (inspect, preflight, build, hash-bound visual review).")
     sub = p.add_subparsers(dest="cmd", required=True)
     pi = sub.add_parser("inspect", help="read /input, index the paper, write work/brief.md and print it")
     pi.add_argument("--input", help="input directory (default /input)")
@@ -2126,6 +2160,10 @@ def main(argv: list[str] | None = None) -> int:
     pi.add_argument("--template", help="override template path")
     pi.add_argument("--starting-deck", dest="starting_deck", help="override starting deck path")
     pi.set_defaults(func=cmd_inspect)
+    pf = sub.add_parser("preflight", help="validate work/deck.json before building (advisory, always exits 0)")
+    pf.add_argument("--work", help="work directory (default /app/work)")
+    pf.add_argument("--deck", help="deck.json path (default work/deck.json)")
+    pf.set_defaults(func=cmd_preflight)
     pb = sub.add_parser("build", help="work/deck.json -> presentation.pptx + PDF + previews + result.json")
     pb.add_argument("--deck", help="deck.json path (default work/deck.json)")
     pb.add_argument("--input", help="input directory (default /input)")

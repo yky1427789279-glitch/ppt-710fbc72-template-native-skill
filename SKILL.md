@@ -15,6 +15,18 @@ Use this Skill when the deliverable is an editable academic deck governed by a w
 
 The model reads the evidence and writes one `work/deck.json`. The scripts handle source indexing, template inheritance, native placeholders, text fitting, figure/table placement, numeric audit, rendering, and compliance. Do not write a one-off PPT renderer.
 
+## Execution protocol (read this first)
+
+The harness runs a bounded budget (typically 64 model requests, 900 s wall clock, 16k tokens per response). Spend it in this order and bank a complete deliverable before polishing:
+
+1. `inspect` once. Read `work/brief.md` and `work/reading_pack.md`; view `work/layout-gallery.png` when image inspection is available.
+2. Read only the pages that carry the methods, results, captions and limitations you will cite, then write `work/deck.json` in one pass. This is the expensive step; do not rewrite the plan repeatedly.
+3. `preflight` (advisory, sub-second, always exits 0) and fix what it lists in the same turn as the build.
+4. `build`. A complete, mechanically final deliverable now exists. Never spend the remaining budget before this point.
+5. If image inspection is available, look at `output/preview/montage.png`, fill `work/visual-review.json`, then `review`. Otherwise leave the visual state pending; it is already disclosed and does not block delivery.
+
+Circuit breakers: stop refining at **48 model requests or 700 s elapsed**, whichever comes first, and deliver the current complete state. Do not start a second plan or a second render after a breaker trips. Every deliverable path keeps exit code 0 and still writes `result.json`; `status: partial` with a specific reason always beats an unfinished deck.
+
 ## Non-negotiable rules
 
 1. The workorder controls mode, language, exact/ranged slide count, locked slides, and requested edits.
@@ -25,7 +37,7 @@ The model reads the evidence and writes one `work/deck.json`. The scripts handle
 6. Mechanical success is not visual acceptance. If an image-capable tool is available, view the montage and record a hash-bound review; never invent `pass`, reviewed pages, or a reviewer. If image inspection is unavailable, record `unavailable` with a reason. Mechanical/export checks determine root `status`; visual review is separate disclosed metadata, and only an explicit unresolved visual `error` downgrades root.
 7. Keep one case in one bound `work`/`output` pair. Never mix a new work directory with an old output or vice versa. Let an unchanged complete build re-finalize safely; use `--rebuild` only when a new render/version is intentional.
 
-Native PowerPoint `chart` payloads are outside the implemented renderer. Any such input must produce `CHART_UNSUPPORTED` and a non-OK mechanical/root result; never silently drop it or pass an image off as a native chart. An original registered chart **figure** remains supported as an aspect-fitted image with its source caption. Structured source values may instead be rendered as a native table.
+Native PowerPoint `chart` payloads are outside the implemented renderer. Any such input must produce `CHART_UNSUPPORTED` and a non-OK mechanical/root result; never silently drop it or pass an image off as a native chart. An original registered chart **figure** remains supported as an aspect-fitted image with its source caption. Structured source values may instead be rendered as a native table. Native chart objects that already exist in a starting deck are preserved and disclosed by the warn-level `native_chart_inventory` check: their data range, axis scaling and series labels are not re-rendered or re-verified by this Skill.
 
 ## 1. Inspect once
 
@@ -75,7 +87,7 @@ For a required instruction, `missing`, `mapped`, `partial`, and `not_applicable`
 
 Use claim-style titles rather than labels such as “Results”. Before finalizing the plan, perform the **ghost-deck test**: read only the ordered titles and verify that they reconstruct the question, method, primary evidence, boundary, and conclusion; a generic label such as “Results” fails this test unless a meaningful key supplies the takeaway. Keep one main idea per slide, normally no more than three concise bullets or four cards. Put detail and transitions in `notes`, not in crowded body text. Match the requested language.
 
-For newly authored content, the renderer does not auto-shrink ordinary bullets below 14 pt, titles below 20 pt, or native-table text below 10 pt. Small inherited styles are not an excuse to alter untouched locked pages, but any remaining overflow, undersized source style, or dense table must be disclosed and visually reviewed; shorten, reallocate, or explicitly excerpt instead of hiding the problem through unlimited shrinking.
+For newly authored content, the renderer does not auto-shrink ordinary bullets below 14 pt, titles below 20 pt, card/step labels below 10 pt, or native-table text below 10 pt. The effective thresholds live in `assets/layout-policy.json` (schema `layout-policy/v1`); the effective floor is `max(template base size, policy floor)`, and a text colour is darkened or lightened only to reach the policy contrast ratio (4.5:1 body, 3.0:1 large text) — geometry is never changed to fix contrast. Small inherited styles are not an excuse to alter untouched locked pages, but any remaining overflow, undersized source style, or dense table must be disclosed and visually reviewed; shorten, reallocate, or explicitly excerpt instead of hiding the problem through unlimited shrinking.
 
 ## 3. Write `work/deck.json`
 
@@ -190,9 +202,19 @@ Write only requested changes. Unmentioned slides remain in their original order 
 - `remove`: remove only an explicitly authorized source slide; it must not reappear as an unreferenced slide.
 - `ops`: `set_title`, `replace_text`, `set_bullets`, `set_callout`, `set_notes`, `delete_shape`, `replace_picture`; see the schema.
 
+## 4b. Preflight the plan before building
+
+```bash
+python3 /skills/weekly-skill/scripts/ppt.py preflight
+```
+
+Preflight validates `work/deck.json` against the case brief, the figure index and the template profile in well under a second and writes `work/preflight_report.json`. It checks deck parse, the requested slide count (exact or ranged), a title on every slide, a usable talk track, at least one source locator per slide, a locator on every numeric field, referenced figure/table IDs registered in `work/figure_index.json`, no slide mixing a multi-figure grid with a table, explicit layout selectors that resolve, and a complete `applied` record for every workorder instruction.
+
+It is **advisory only**: it prints fix hints, always exits 0, never blocks a build and never changes `result.json` status. `build` runs it automatically when no report exists, so `result.json` always carries a `preflight` block.
+
 ## 5. Build, look, then review (three stages)
 
-The delivery loop is **inspect → build → optional visual review**. `build` performs plan conversion, PPTX construction, PDF/PNG rendering, and mechanical final checks. It also saves JSON-serializable `work/delivery_state.json`, so a later review never needs an in-memory deck object.
+The delivery loop is **inspect → preflight → build → optional visual review**. `build` performs plan conversion, PPTX construction, PDF/PNG rendering, and mechanical final checks. It also saves JSON-serializable `work/delivery_state.json`, so a later review never needs an in-memory deck object.
 
 ```bash
 python3 /skills/weekly-skill/scripts/ppt.py build
@@ -254,5 +276,40 @@ Build also exports deterministic review sidecars under `/app/output`: `evidence-
 - The build records byte hashes for template-owned masters/layouts/theme/notesMaster and fails `template_inheritance` if any reference part is missing or changed; new notesMaster/theme parts created for output are allowed and listed separately.
 - Missing template: the fallback is explicit and recorded; it is not represented as inheritance from a supplied template.
 - Near the time limit: preserve the PPTX and honest result rather than starting another broad rewrite.
+- Uncertainty is reported in three classes, prefixed in `uncertainty` and structured in `uncertainty_detail`: `[material_missing]` (the case did not supply it), `[cannot_judge]` (the evidence or the tool cannot settle it), `[run_failed]` (a step failed). `missing_information` lists what the case never supplied, such as a time budget or a starting deck.
 
-Read `references/story-and-layout.md` for narrative and CJK/layout judgment, and `references/failure-playbook.md` for symptom-specific recovery.
+## 7. What `result.json` carries (verifiability contract)
+
+Beyond the case's own `output_contract` fields, the result is self-verifying: a reader who never opens the PPTX can still check it.
+
+| Field | What it answers |
+| --- | --- |
+| `slides[]` | per page: role, layout/master part, source anchor, evidence ids, narrative role, `must_have`, and an `acceptance` list of rule / threshold / acceptable range / actual / status |
+| `page_gold_standard` (+ `page-gold.json`) | the per-page gold standard: what must be on the page, which locator proves it, and the measured value with its acceptable range |
+| `ghost_deck` (+ `ghost_deck.md`) | the ordered titles alone, for the ghost-deck test |
+| `template_rule_map[]` | per slide: the template layout, placeholders and theme that were offered, what was applied (bindings, fallbacks, autofit, warnings), and why |
+| `font_color_layout_mapping` | template fonts/colours/layout → applied fonts, floors, measured contrast minimum, geometry consistency, and the rationale |
+| `geometry_report` (+ `geometry-report.json`) | batch consistency: title/footer/page-number rectangles, slide size, placeholder residue, image aspect, font ladder, contrast pairs |
+| `font_audit`, `contrast_audit` | declared versus PDF-embedded fonts (including East-Asian substitution) and every measured contrast pair |
+| `layout_policy`, `layout_policy_version` | the effective thresholds from `assets/layout-policy.json` |
+| `element_coverage` | the six task elements (论文主线 / 页结构 / 图表引用 / 讲解逻辑 / 模板约束 / 导出渲染) with status and evidence pointers |
+| `preflight` | the advisory plan-preflight summary |
+| `uncertainty`, `uncertainty_detail`, `missing_information` | the three required uncertainty classes and what the case did not supply |
+| `output_contract`, `null_reasons`, `contract_field_sources` | a mirror of every contract field with its source; a null always carries a reason |
+
+Subjective judgments (title wording, narrative order, layout choice) are reported as judgments, with the reference answer, its locator, an acceptable range and the residual uncertainty. Numeric judgments (font sizes, contrast ratios, geometry deviation, numeric tokens) are re-checkable against a threshold, a log and a version. All of these checks are warn-level and never change root status.
+
+## 8. The six exception classes
+
+Report each as a named exception with effect and mitigation; never hide one in prose.
+
+| Class | Trigger | Required behaviour |
+| --- | --- | --- |
+| 图表无法提取 | a figure cannot be extracted, or the extracted bitmap is blank/unreadable | do not redraw or invent; use another verified exhibit or a source-backed native table, and record the gap |
+| 公式为图片 | a formula exists only as an image | keep the image with its source caption; never typeset a guessed formula; say that the formula is an image |
+| PDF 加密 | the source PDF is encrypted or text extraction fails | use only supplied evidence, state the gap, and do not invent content |
+| 模板占位符不足 | the template has no suitable placeholder for the content | use the recorded fallback inside the template geometry and disclose it in `template_rule_map`; never build a parallel visual system |
+| 字体缺失 | a declared font is absent from the export, including East-Asian substitution | report the substitution in `font_audit` and check line breaks and pagination in the exported PDF |
+| 页数超限 | the workorder page count cannot hold the required content | keep the exact count, compress by excerpting with an explicit label, and disclose the excerpt; never silently drop required content |
+
+Read `references/story-and-layout.md` for narrative and CJK/layout judgment, `references/failure-playbook.md` for symptom-specific recovery, and `references/result-contract.md` for the full result field contract.

@@ -1,0 +1,37 @@
+{
+  "schema": "layout-policy/v1",
+  "version": "2.3.0",
+  "updated": "2026-12-30",
+  "purpose": "Versioned, machine-readable thresholds for template-constrained academic deck adaptation. The builder and the independent audits read the same numbers so a page-level judgement can cite a threshold, a locator and an acceptable range.",
+  "precedence": "Template base sizes are authoritative when they are larger than these defaults; effective = max(template_base, hard_min). Hard minima are never relaxed, and text is never auto-shrunk below them.",
+  "font_ladder_pt": {
+    "cover_title": 32,
+    "title": 28,
+    "section": 24,
+    "body": 18,
+    "bullet": 16,
+    "table": 12,
+    "caption": 12,
+    "label": 12,
+    "footer": 10
+  },
+  "hard_min_body_pt": 14,
+  "hard_min_title_pt": 20,
+  "hard_min_caption_pt": 10,
+  "hard_min_label_pt": 10,
+  "hard_min_table_pt": 10,
+  "title_max_lines": 2,
+  "contrast_min_ratio": 4.5,
+  "contrast_min_ratio_large": 3.0,
+  "large_text_rule": "WCAG large text: >= 18 pt, or >= 14 pt bold",
+  "figure_min_short_side_pt": 144,
+  "aspect_tolerance": 0.03,
+  "geometry_tolerance_ratio": 0.01,
+  "notes_min_chars": 10,
+  "notes_duplicate_ratio": 0.8,
+  "width_model": "Line count is estimated from the actual placeholder rectangle in points, the resolved run size and a 1.08 line spacing; CJK glyphs count as full-width units and Latin glyphs as half-width units.",
+  "not_enforced": [
+    "Thresholds above are disclosure and audit levels; a violation is reported as a warning with a locator, never as a silent pass and never as a fabricated success.",
+    "No threshold in this file may be relaxed by the model at runtime; a template that cannot satisfy a minimum must be reported, not worked around by shrinking text."
+  ]
+}

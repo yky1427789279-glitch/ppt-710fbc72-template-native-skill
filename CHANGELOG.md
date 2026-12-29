@@ -1,5 +1,45 @@
 # Changelog
 
+## 2.3.0 — 2026-12-30
+
+Additive only: no existing check, threshold, field or artifact was removed, renamed or compressed. Every new check is warn-level and none of them joins `hard_ids`, so none of them can change root status.
+
+### Verifiability: per-page gold standard, rule map, coverage
+
+- Add `page-gold.json` (`sslib/gold.py`): one entry per page with `must_have`, source anchors and checks carrying rule, threshold, locator, acceptable range, measured actual, status and residual uncertainty. Status is `pass` / `warn` / `not_executed` and never `fail`; an unmeasurable rule degrades with a stated reason.
+- Add `ghost_deck.md` (ordered titles only) plus the `action_titles` and `language_matches_task` warn checks.
+- Add `template_rule_map[]` (offered layout/placeholders/theme → applied bindings, fallbacks, autofit, warnings, rationale) and `font_color_layout_mapping`.
+- Add `element_coverage` for the six task elements, and extend `slides[]` with layout/master, evidence ids, source anchor, narrative role, `must_have` and a per-page `acceptance` list.
+- Per-page numeric verification (`checked` / `matched` / `unmatched`) is attached to each page entry so the gold standard can verify numbers page by page.
+
+### Layout policy and contrast guard
+
+- Add `assets/layout-policy.json` (`layout-policy/v1`) and `sslib/policy.py`. The effective floor is `max(template base size, policy floor)`; the policy never tightens a template and is never used to shrink content below a floor.
+- `deck.py` gains `_relative_luminance`, `_contrast_ratio`, `_min_contrast_for` and `_readable_text_color`: a text colour is darkened or lightened only to reach 4.5:1 (3.0:1 for large text) against the resolved background, and geometry is never changed for it. On the real 10-page case the minimum measured contrast rose from 3.58:1 (12 violations) to 4.68:1 (0 violations).
+
+### Batch consistency audit
+
+- Add `sslib/batch_audit.py` and `geometry-report.json` (`batch-audit/v1`): title/footer/page-number rectangle uniformity, slide size, empty placeholder residue, image aspect and minimum short side, per-slide font ladder with new label and table floors, declared versus PDF-embedded fonts including East-Asian substitution disclosure, and every measured contrast pair. All findings are `severity: warn`.
+- New warn-level checks: `batch_consistency`, `font_size_floor`, `contrast_policy`, `figure_geometry`.
+
+### Advisory preflight
+
+- Add `ppt.py preflight` and `sslib/preflight.py`: sub-second plan validation covering slide count, titles, talk tracks, per-slide and per-numeric-field locators, registered figure/table IDs, mixed exhibits, layout selectors and complete `applied` workorder records. It always exits 0, never blocks a build, and `build` runs it automatically when no report exists.
+
+### Contract resolution, uncertainty taxonomy, native charts
+
+- Add `sslib/contract_map.py`: unknown contract fields resolve from the result, from the new artifacts, or to an honest null. `null_reasons`, `contract_field_sources` and an `output_contract` mirror are written; a case that literally declares a field named `output_contract` skips the mirror.
+- Uncertainty is classified into `[material_missing]` / `[cannot_judge]` / `[run_failed]`, with structured `uncertainty_detail` and `missing_information`.
+- Native chart objects already present in a starting deck are preserved and disclosed by the warn-level `native_chart_inventory` check; newly requested plan-level native charts still fail with `CHART_UNSUPPORTED`.
+- `ppt.py check-package` now enforces a text-extension allowlist, compiles every `.py`, and requires a non-empty `GITHUB_URL.txt`.
+- SKILL.md gains an execution protocol with circuit breakers (48 requests / 700 s), the six exception classes, the preflight step and a result-contract table; new `references/result-contract.md`.
+
+### 2.3.0 validation
+
+- Full suite: **101 tests, OK, 1 skip** (the real native-table integration uses a separate opt-in). With `SLIDESKILL_RUN_LO_INTEGRATION=1`, the build → no-op → new review → edit chain passes.
+- Real 10-page Attention case (fresh work/output pair, single build): root/mechanical/visual `ok/ok/pending`, compliance `32/0/0/2`, `result.json` 228,288 bytes, `preflight` `SPEC_PREFLIGHT_OK`, batch audit `all_pass=true` with 11 informational findings, page gold `81 pass / 0 warn / 39 not_executed`, minimum contrast 4.68:1. No new hard failure and no ok→partial regression.
+- Package check passes (35 files, ~1.09 MB): text-only extension allowlist, UTF-8, Python syntax, frontmatter, SUBMISSION sections, `GITHUB_URL.txt`, credential screening.
+
 ## 2.2.0 — 2026-12-29
 
 ### Mechanical delivery independent of optional visual inspection

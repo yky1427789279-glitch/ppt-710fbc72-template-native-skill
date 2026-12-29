@@ -46,7 +46,68 @@
     }
   ],
   "uncertainty": [
-    "This JSON demonstrates field shape only; it is not a measured result."
+    "[cannot_judge] This JSON demonstrates field shape only; it is not a measured result."
   ],
+  "uncertainty_detail": [
+    {
+      "category": "cannot_judge",
+      "note": "This JSON demonstrates field shape only; it is not a measured result.",
+      "source": "finalize"
+    }
+  ],
+  "missing_information": [
+    "no total presentation duration was supplied, so per-slide pacing was not constrained"
+  ],
+  "layout_policy_version": "2.3.0",
+  "preflight": {
+    "spec_preflight": "SPEC_PREFLIGHT_WARN",
+    "ok": false,
+    "warnings": ["evidence_locators: 1 slide(s) without any source locator"],
+    "checks": [
+      {"id": "deck_parse", "status": "pass", "detail": "deck.json parsed with 4 slide entr(y/ies)"}
+    ],
+    "note": "advisory plan preflight; it never blocks a build and never changes status"
+  },
+  "geometry_report": {
+    "path": "geometry-report.json",
+    "all_pass": true,
+    "batch_consistency": true,
+    "findings": 0
+  },
+  "page_gold_standard": [
+    {
+      "slide": 1,
+      "role": "cover",
+      "narrative_role": "question",
+      "title": "<actual slide title>",
+      "must_have": ["the research question"],
+      "source_anchors": ["p.1"],
+      "checks": [
+        {
+          "rule": "title_lines",
+          "threshold": "title occupies at most 2 line(s)",
+          "locator": "presentation.pptx slide 1 title placeholder",
+          "acceptable_range": "<= 2 line(s)",
+          "actual": "not measured in this run",
+          "status": "not_executed",
+          "uncertainty": "line count comes from the geometry report; it does not prove the title states a takeaway"
+        }
+      ],
+      "notes_present": true,
+      "evidence_cited": true
+    }
+  ],
+  "element_coverage": {
+    "schema": "element-coverage/v1",
+    "elements": [
+      {"element": "导出渲染", "status": "warn", "evidence": ["presentation.pdf", "compliance:export_pdf"], "note": "PDF export unavailable in this illustrative case."}
+    ],
+    "note": "Coverage is derived from the final artifacts and the compliance checks."
+  },
+  "output_contract": {
+    "case_id": "ILLUSTRATIVE-CASE",
+    "status": "partial"
+  },
+  "null_reasons": {},
   "change_records": []
 }

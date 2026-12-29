@@ -122,6 +122,67 @@ def _theme_font(profile: dict[str, Any] | None, which: str = "minor") -> str | N
     return fonts.get(f"{which}_latin")
 
 
+def _relative_luminance(hex_color: str) -> float:
+    """WCAG 2.x relative luminance of a 6-digit hex colour (defensive)."""
+    try:
+        channels = [int(str(hex_color)[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    except Exception:
+        return 1.0
+    linear = [c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in channels]
+    return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+
+
+def _contrast_ratio(fg: str, bg: str) -> float:
+    a, b = _relative_luminance(fg), _relative_luminance(bg)
+    hi, lo = max(a, b), min(a, b)
+    return round((hi + 0.05) / (lo + 0.05), 2)
+
+
+def _min_contrast_for(size_pt: float, bold: bool, body: float = 4.5, large: float = 3.0) -> float:
+    """WCAG large-text rule: >= 18 pt, or >= 14 pt bold."""
+    try:
+        size = float(size_pt)
+    except Exception:
+        return body
+    return large if (size >= 18 or (size >= 14 and bool(bold))) else body
+
+
+def _readable_text_color(fg: str, bg: str, min_ratio: float = 4.5) -> str:
+    """Return ``fg`` adjusted just enough to reach ``min_ratio`` against ``bg``.
+
+    Hue is preserved by blending toward black on a light background or toward white
+    on a dark one. An already compliant colour is returned unchanged, so an
+    accessible template colour is never altered. Geometry is untouched: this only
+    changes a text colour, never a size or a position.
+    """
+    if not (
+        isinstance(fg, str)
+        and isinstance(bg, str)
+        and re.fullmatch(r"[0-9A-Fa-f]{6}", fg)
+        and re.fullmatch(r"[0-9A-Fa-f]{6}", bg)
+    ):
+        return fg
+    if _contrast_ratio(fg, bg) >= min_ratio:
+        return fg.upper()
+    target = "000000" if _relative_luminance(bg) > 0.5 else "FFFFFF"
+    best, best_ratio = fg.upper(), _contrast_ratio(fg, bg)
+    for step in range(1, 21):
+        candidate = _blend_hex(fg, target, step / 20)
+        ratio = _contrast_ratio(candidate, bg)
+        if ratio > best_ratio:
+            best, best_ratio = candidate, ratio
+        if ratio >= min_ratio:
+            return candidate
+    return best
+
+
+def _page_bg_hex(profile: dict[str, Any] | None) -> str:
+    """Best-effort page background: the lighter of the theme's lt1/dk1 pair."""
+    lt1 = _theme_color(profile, "lt1", "FFFFFF")
+    dk1 = _theme_color(profile, "dk1", "000000")
+    return lt1 if _relative_luminance(lt1) >= _relative_luminance(dk1) else dk1
+
+
 def _add_bullet_xml(paragraph, level: int, numbered: bool, bullet_char: str = "•") -> None:
     pPr = paragraph._p.get_or_add_pPr()
     marL = 285750 + level * 285750
@@ -586,7 +647,7 @@ def _render_cards(
             [x + pad_x, top + int(0.04 * card_h), card_w - 2 * pad_x, card_h - int(0.06 * card_h)],
             f"CARD_TEXT_{i + 1}",
             [
-                {"text": norm_text(b.get("label", "")) or f"{lead_word} {i + 1}", "size": label_size, "bold": True, "color": accent, "align": "left", "space_after": 4, "line_spacing": 1.0},
+                {"text": norm_text(b.get("label", "")) or f"{lead_word} {i + 1}", "size": label_size, "bold": True, "color": _readable_text_color(accent, tint, 4.5), "align": "left", "space_after": 4, "line_spacing": 1.0},
                 {"text": norm_text(b["text"]), "size": size, "bold": False, "color": dark, "align": "left", "line_spacing": 1.08},
             ],
             anchor="top",
@@ -895,7 +956,7 @@ def build_slide_content(
             slide,
             [claim_rect[0] + bar_w + int(0.008 * W), claim_rect[1], claim_rect[2] - bar_w - int(0.008 * W), claim_band_h],
             "CLAIM_key_message",
-            [{"text": claim_text, "size": claim_pt, "bold": True, "color": accent, "align": "left", "line_spacing": 1.0}],
+            [{"text": claim_text, "size": claim_pt, "bold": True, "color": _readable_text_color(accent, _page_bg_hex(profile), 4.5), "align": "left", "line_spacing": 1.0}],
             anchor="middle",
         )
         content = [content[0], content[1] + claim_band_h + int(0.008 * H), content[2], content[3] - claim_band_h - int(0.008 * H)]
@@ -1422,7 +1483,7 @@ def _set_or_update_claim(slide, text: str, plan: dict[str, Any], profile: dict[s
         slide,
         [content[0] + bar_w + int(0.008 * W), content[1], content[2] - bar_w - int(0.008 * W), band_h],
         "CLAIM_key_message",
-        [{"text": text, "size": max(13.0, body_size * 0.92), "bold": True, "color": accent, "align": "left"}],
+        [{"text": text, "size": max(13.0, body_size * 0.92), "bold": True, "color": _readable_text_color(accent, _page_bg_hex(profile), 4.5), "align": "left"}],
         anchor="middle",
     )
     return True
