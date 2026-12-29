@@ -1238,8 +1238,17 @@ def build_slide_content(
     # remove unused placeholders (empty body/picture placeholders)
     _delete_empty_placeholders(slide)
 
-    # 7) footer / page number
-    config = {"footer_cfg": plan.get("footer") if isinstance(plan.get("footer"), dict) else {}}
+    # 7) footer / page number. If the plan supplied no global footer, surface
+    # the page's own source anchor as a visible provenance footer on content pages.
+    footer_cfg = dict(plan.get("footer") or {}) if isinstance(plan.get("footer"), dict) else {}
+    if not footer_cfg.get("text") and footer_cfg.get("enabled") is not False and page_no > 1:
+        anchor = truncate(norm_text(entry.get("source_anchor") or ""), 96)
+        if anchor:
+            language = str(plan.get("language") or "").lower()
+            prefix = "来源：" if language.startswith("zh") else "Source: "
+            footer_cfg["text"] = prefix + anchor
+            footer_cfg["force"] = True
+    config = {"footer_cfg": footer_cfg}
     added = _add_footer_and_page_number(slide, config, regions, profile, page_no, page_total)
     if added:
         slide_events["fields"].extend(added)

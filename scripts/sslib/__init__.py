@@ -13,4 +13,4 @@ Modules:
     static_qa    adapted static PPTX package QA (from academic-ppt-cn qa_pptx.py)
 """
 
-__version__ = "2.0.0"
+__version__ = "2.2.0"

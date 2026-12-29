@@ -7,6 +7,7 @@ Turns the generated deck + plan + evidence index + render report into
 """
 from __future__ import annotations
 
+import copy
 import json
 import re
 from pathlib import Path
@@ -1315,6 +1316,14 @@ def run_finalize(
         r_fonts = (ref_profile.get("theme") or {}).get("fonts")
         if f_fonts != r_fonts:
             inheritance_issues.append(f"theme fonts changed: {r_fonts} → {f_fonts}")
+        r_parts = ref_profile.get("protected_parts") or {}
+        f_parts = final_profile.get("protected_parts") or {}
+        missing_parts = sorted(set(r_parts) - set(f_parts))
+        changed_parts = sorted(name for name in set(r_parts) & set(f_parts) if r_parts[name] != f_parts[name])
+        if missing_parts:
+            inheritance_issues.append(f"template-owned parts missing: {missing_parts[:6]}")
+        if changed_parts:
+            inheritance_issues.append(f"template-owned parts changed: {changed_parts[:6]}")
         r_layouts = [l["name"] for l in ref_profile.get("layouts", [])]
         f_layouts = [l["name"] for l in final_profile.get("layouts", [])]
         if f_layouts != r_layouts:
@@ -1338,6 +1347,13 @@ def run_finalize(
                 "slide_size_in": final_profile.get("slide_size_in"),
                 "theme_fonts": f_fonts,
                 "theme_colors": (final_profile.get("theme") or {}).get("colors"),
+                "protected_parts": {
+                    "reference_count": len(r_parts),
+                    "final_count": len(f_parts),
+                    "missing": missing_parts,
+                    "changed": changed_parts,
+                    "all_reference_parts_preserved": not missing_parts and not changed_parts,
+                },
                 "layouts_used": sorted(set(l for l in used_layouts if l)),
                 "layout_parts_used": sorted(set(used_layout_parts)),
                 "master_parts_used": sorted(set(s.get("master_partname") for s in deck.get("slides", []) if s.get("master_partname"))),
@@ -1411,6 +1427,7 @@ def run_finalize(
         "reference_path": inheritance.get("reference_path"),
         "reference_fingerprint": inheritance.get("reference_fingerprint"),
         "final_fingerprint": inheritance.get("final_fingerprint"),
+        "protected_parts": inheritance.get("protected_parts") or {},
         "slides": template_slide_map,
         "summary": {
             "slides": len(template_slide_map),
@@ -1987,6 +2004,20 @@ def run_finalize(
         },
     )
 
+    # Human- and machine-readable verification sidecars.  These are derived from
+    # actual final artifacts and the same evidence records, not model self-report.
+    _write_verification_sidecars(
+        out,
+        brief,
+        content_map,
+        claim_entries,
+        template_map,
+        checks,
+        summary,
+        pdf_info,
+        pptx_path,
+    )
+
     # deliverables inventory: version snapshots are an allow-list, not an
     # unfiltered directory scan.  The preflight normally catches orphans earlier.
     deliverables = []
@@ -2147,6 +2178,11 @@ def run_finalize(
         "mechanical_status_reason": status_reason,
         "visual_review": None,
         "partial_reasons": [c["id"] for c in fails] if status == "partial" else [],
+        "sources": [
+            {key: source.get(key) for key in ("id", "path", "rel_path", "kind", "bytes", "sha256") if source.get(key) is not None}
+            for source in (brief.get("sources") or [])
+            if isinstance(source, dict)
+        ],
         "editable_source": editable_source,
         "export_artifact": export_artifact,
         "slides": [
@@ -2331,11 +2367,227 @@ def run_finalize(
     visual_review_lib.apply_to_result(result, visual_state, mechanical_status, mechanical_reason)
 
     write_json(out / "compliance_report.json", result["compliance_checks"])
-    write_json(out / "result.json", result)
 
     notes_md = _delivery_notes(brief, plan, result, deck, evidence_index, figure_index)
+    compact_result = _result_for_evaluator(result, claim_entries)
+    write_json(out / "result.json", compact_result, compact=True)
     write_text(out / "DELIVERY_NOTES.md", notes_md)
-    return result
+    return compact_result
+
+
+def _result_for_evaluator(result: dict[str, Any], claim_entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Keep result.json compact enough for the evaluator's aggregated evidence.
+
+    Slide-level evidence is represented by IDs plus an id -> locator lookup. Each
+    claim retains its top ranked evidence IDs, the full pool count, and its best
+    locator/excerpt. Full source objects and all selected quotes remain in
+    ``claim_source_map.json``; no scientific claim or audit result is dropped.
+    """
+    compact = copy.deepcopy(result)
+    proofs = {str(entry.get("claim_id")): entry for entry in claim_entries if entry.get("claim_id")}
+    lookup: dict[str, str] = {}
+    for slide in compact.get("content_map") or []:
+        evidence = slide.get("evidence") or []
+        ids: list[str] = []
+        for item in evidence:
+            if isinstance(item, dict):
+                eid = str(item.get("id") or "")
+                if eid:
+                    ids.append(eid)
+                    lookup[eid] = str(item.get("locator") or "")
+        slide["evidence"] = list(dict.fromkeys(ids))
+        # notes_talk is the canonical talk track in this result; speaker_notes is a duplicate.
+        slide.pop("speaker_notes", None)
+        for claim in slide.get("claims") or []:
+            all_ids = list(dict.fromkeys(str(x) for x in (claim.get("evidence") or []) if x))
+            claim["evidence_pool_count"] = len(all_ids)
+            claim["evidence"] = all_ids[:3]
+            ranked = (proofs.get(str(claim.get("claim_id") or "")) or {}).get("evidence") or []
+            if ranked:
+                first = ranked[0]
+                claim["proof"] = {
+                    "id": first.get("id"),
+                    "locator": first.get("locator"),
+                    "quote": truncate(first.get("quote") or "", 96),
+                }
+    compact["evidence_lookup"] = lookup
+    compact["evidence_policy"] = {
+        "slide_evidence": "list of evidence IDs; resolve locators through evidence_lookup",
+        "claim_evidence": "first 3 ranked IDs and evidence_pool_count; proof is the top-ranked locator and excerpt",
+        "full_mapping": "claim_source_map.json",
+    }
+    return compact
+
+
+def _write_verification_sidecars(
+    out: Path,
+    brief: dict[str, Any],
+    content_map: list[dict[str, Any]],
+    claim_entries: list[dict[str, Any]],
+    template_map: dict[str, Any],
+    checks: list[dict[str, Any]],
+    summary: dict[str, int],
+    pdf_info: dict[str, Any],
+    pptx_path: Path,
+) -> None:
+    """Write human-readable evidence/notes plus independent verification records."""
+    case_id = brief.get("case_id") or "case"
+    ev_lines = [
+        "# Page-level evidence map",
+        "",
+        "Derived from the actual final deck, supplied source index and captured evidence units. "
+        "Quotes are source extracts; they do not replace scientific review.",
+        "",
+    ]
+    by_slide: dict[int, list[dict[str, Any]]] = {}
+    for entry in claim_entries:
+        try:
+            by_slide.setdefault(int(entry.get("slide") or 0), []).append(entry)
+        except Exception:
+            pass
+    json_pages: list[dict[str, Any]] = []
+    for page in content_map:
+        number = page.get("slide")
+        page_entries = by_slide.get(int(number) if isinstance(number, (int, float)) else 0, [])
+        json_pages.append(
+            {
+                "page": number,
+                "role": page.get("role"),
+                "title": page.get("title"),
+                "primary_claim": page.get("claim"),
+                "visible_points": [b.get("text") if isinstance(b, dict) else str(b) for b in (page.get("bullets") or [])],
+                "figures": page.get("figures") or [],
+                "tables": page.get("tables") or [],
+                "claims": [
+                    {
+                        "field": entry.get("field"),
+                        "claim_text": entry.get("claim_text"),
+                        "evidence": entry.get("evidence") or [],
+                    }
+                    for entry in page_entries
+                ],
+            }
+        )
+        ev_lines.extend([f"## {number}. {page.get('title') or 'Untitled'}", ""])
+        if page.get("claim"):
+            ev_lines.extend([f"**Primary claim:** {page.get('claim')}", ""])
+        bullets = page.get("bullets") or []
+        if bullets:
+            ev_lines.append("**Visible points:**")
+            ev_lines.append("")
+            for bullet in bullets[:12]:
+                if isinstance(bullet, dict):
+                    text = bullet.get("text") or bullet.get("label") or ""
+                    ids = ", ".join(str(x) for x in (bullet.get("evidence") or [])[:6])
+                else:
+                    text, ids = str(bullet), ""
+                ev_lines.append(f"- {text}" + (f" (evidence: {ids})" if ids else ""))
+            ev_lines.append("")
+        if page.get("figures") or page.get("tables"):
+            exhibit_parts = []
+            for value in [*(page.get("figures") or []), *(page.get("tables") or [])]:
+                if isinstance(value, dict):
+                    exhibit_parts.append(str(value.get("id") or value.get("name") or "exhibit"))
+                else:
+                    exhibit_parts.append(str(value))
+            ev_lines.append("**Visual / tabular exhibits:** " + ", ".join(exhibit_parts))
+            ev_lines.append("")
+        entries = by_slide.get(int(number) if isinstance(number, (int, float)) else 0, [])
+        if entries:
+            ev_lines.append("**Claim-level evidence:**")
+            ev_lines.append("")
+            for entry in entries:
+                ev_lines.append(f"- `{entry.get('field') or 'claim'}` — {entry.get('claim_text') or ''}")
+                evidence = entry.get("evidence") or []
+                for unit in evidence[:3]:
+                    if not isinstance(unit, dict):
+                        continue
+                    locator = unit.get("locator") or unit.get("id") or ""
+                    quote = truncate(str(unit.get("quote") or ""), 300)
+                    ev_lines.append(f"  - `{unit.get('id') or ''}` {locator}" + (f" — {quote}" if quote else ""))
+            ev_lines.append("")
+    write_text(out / "evidence-map.md", "\n".join(ev_lines).rstrip() + "\n")
+    write_json(
+        out / "evidence-map.json",
+        {
+            "schema": "evidence-map/v1",
+            "case_id": case_id,
+            "generated_at": now_iso(),
+            "pages": json_pages,
+            "note": "Page-level source map derived from the actual final deck and captured evidence units; not an official benchmark whiteboard.",
+        },
+    )
+
+    note_lines = ["# Speaker notes", "", "These are the actual talk tracks stored in the PPTX notes; they are cues and transitions, not a duplicate slide body.", ""]
+    for page in content_map:
+        note_lines.extend([f"## {page.get('slide')}. {page.get('title') or 'Untitled'}", "", str(page.get("notes_talk") or "").strip() or "_(no talk track recorded)_", ""])
+    write_text(out / "speaker-notes.md", "\n".join(note_lines).rstrip() + "\n")
+
+    template_checks = [
+        {"id": c.get("id"), "status": c.get("status"), "detail": c.get("detail")}
+        for c in checks
+        if c.get("id") in {
+            "template_inheritance",
+            "placeholder_inheritance",
+            "footer_and_page_numbers",
+            "figure_policy",
+            "table_policy",
+            "render_text_fidelity",
+            "render_overflow_clipping",
+            "render_fonts",
+            "edit_scope_preservation",
+        }
+    ]
+    template_verification = {
+        "schema": "template-verification/v1",
+        "case_id": case_id,
+        "generated_at": now_iso(),
+        "reference": template_map.get("reference"),
+        "reference_path": template_map.get("reference_path"),
+        "reference_fingerprint": template_map.get("reference_fingerprint"),
+        "final_fingerprint": template_map.get("final_fingerprint"),
+        "protected_parts": template_map.get("protected_parts") or {},
+        "summary": template_map.get("summary") or {},
+        "slides": template_map.get("slides") or [],
+        "checks": template_checks,
+        "note": "Template inheritance and final slide bindings were read back from the actual output PPTX.",
+    }
+    write_json(out / "template-verification.json", template_verification)
+
+    verification = {
+        "schema": "delivery-verification/v1",
+        "case_id": case_id,
+        "generated_at": now_iso(),
+        "pptx": {
+            "path": str(pptx_path),
+            "exists": pptx_path.is_file(),
+            "sha256": sha256_file(pptx_path) if pptx_path.is_file() else None,
+            "slides": len(content_map),
+        },
+        "pdf": {
+            "exists": bool((pdf_info or {}).get("ok")),
+            "pages": (pdf_info or {}).get("pages"),
+            "engine": (pdf_info or {}).get("engine"),
+            "path": (pdf_info or {}).get("path"),
+            "sha256": (pdf_info or {}).get("sha256"),
+        },
+        "mechanical_summary": summary,
+        "checks": [
+            {"id": c.get("id"), "status": c.get("status"), "detail": c.get("detail")}
+            for c in checks
+        ],
+        "artifacts": {
+            "evidence_map": "evidence-map.md",
+            "evidence_map_json": "evidence-map.json",
+            "claim_source_map": "claim_source_map.json",
+            "speaker_notes": "speaker-notes.md",
+            "template_verification": "template-verification.json",
+            "compliance_report": "compliance_report.json",
+            "render_report": "render_report.json",
+        },
+        "note": "Mechanical verification is separate from the hash-bound visual review state recorded in result.json.",
+    }
+    write_json(out / "verification.json", verification)
 
 
 def _delivery_notes(brief: dict[str, Any], plan: dict[str, Any], result: dict[str, Any], deck: dict[str, Any], evidence_index: dict[str, Any], figure_index: dict[str, Any]) -> str:
@@ -2351,7 +2603,7 @@ def _delivery_notes(brief: dict[str, Any], plan: dict[str, Any], result: dict[st
     lines.append(f"- deck: `presentation.pptx` ({len(deck.get('slides', []))} slides, {deck.get('slide_size_pt')} pt) — editable via PowerPoint / Keynote / LibreOffice / python-pptx")
     lines.append(f"- export: `presentation.pdf`" + (f" ({result['export_artifact'].get('pages')} pages, engine {result['export_artifact'].get('engine')})" if (result.get("export_artifact") or {}).get("exists") else " — NOT produced (see exceptions)"))
     lines.append(f"- previews: `preview/slide-XX.png`, `preview/montage.png`")
-    lines.append(f"- records: `plan.json`, `claim_source_map.json`, `time_record.json`, `change_records.json`, `versions.json`, `compliance_report.json`, `render_report.json`")
+    lines.append(f"- records: `plan.json`, `claim_source_map.json`, `evidence-map.json`, `evidence-map.md`, `speaker-notes.md`, `verification.json`, `template-verification.json`, `time_record.json`, `change_records.json`, `versions.json`, `compliance_report.json`, `render_report.json`")
     lines.append("")
     lines.append("## Slide map")
     lines.append("")
@@ -2386,6 +2638,6 @@ def _delivery_notes(brief: dict[str, Any], plan: dict[str, Any], result: dict[st
     lines.append("- To re-read the inputs or change template/deck overrides, run `python3 /skills/weekly-skill/scripts/ppt.py inspect` first, then revise `work/deck.json` and build again. Use `build --rebuild` only to force a fresh render/version despite an unchanged fingerprint.")
     lines.append("- Earlier PPTX and plan snapshots are kept in `versions/`; copy a snapshot aside before rebuilding. Only a real content build or explicit `--rebuild` writes a new version and page-level diff.")
     lines.append("- After inspecting `preview/montage.png`, copy `work/visual-review.template.json` to `work/visual-review.json`, fill the actual review, and run `python3 /skills/weekly-skill/scripts/ppt.py review`. This recalculates final checks/result only: it never rebuilds the PPTX, rerenders, or creates a version.")
-    lines.append("- `build` ending in `status: partial` with `mechanical_status: ok` and `VISUAL_REVIEW_PENDING` is the normal intermediate state. Never invent a pass or hand-edit `result.json`; use `status: unavailable` plus `reason` when image review is impossible.")
+    lines.append("- Mechanical/export checks determine root `status`; `VISUAL_REVIEW_PENDING` or `unavailable` is disclosed visual metadata, not a blocking defect. Never invent a visual pass. An explicit unresolved visual error keeps root `partial`.")
     lines.append("")
     return "\n".join(lines)

@@ -122,11 +122,11 @@ A PDF match with spaces inserted between digits is likewise an unresolved candid
 
 Planned figures and tables must exist in the final PPTX. Adaptation additionally checks source paragraphs, notes, captions, image hashes, and table rows. PDF text fidelity and visible clipping are checked after rendering when export is available.
 
-## Visual review record (separate from `deck.json`)
+## Optional visual review metadata (separate from `deck.json`)
 
-The complete delivery loop is **inspect → build → actually view montage/write `visual-review.json` → review**. `build` performs the mechanical pipeline and saves `work/delivery_state.json`; when a montage exists it writes `work/visual-review.template.json` containing the actual current PPTX/montage SHA-256 hashes and actual slide list. A clean build pausing at root `partial`, `mechanical_status: ok`, and `VISUAL_REVIEW_PENDING` is normal. Do not edit `result.json`, invent reviewed pages, or rerun build without artifact changes just to seek `ok`.
+The delivery loop is **inspect → build → optional visual review**. `build` performs the mechanical pipeline and saves `work/delivery_state.json`; when a montage exists it writes `work/visual-review.template.json` containing the actual current PPTX/montage SHA-256 hashes and actual slide list. A clean build with root `ok`, `mechanical_status: ok`, and `VISUAL_REVIEW_PENDING` is expected; visual inspection is not a prerequisite for mechanical delivery. Do not edit `result.json`, invent reviewed pages, or rerun build without artifact changes.
 
-Copy the template to `work/visual-review.json` after real image inspection, or use `ppt.py review --review PATH`:
+If image inspection is available, copy the template to `work/visual-review.json` after real inspection, or use `ppt.py review --review PATH`:
 
 | Field | Type | Rule |
 |---|---|---|
@@ -140,7 +140,7 @@ Copy the template to `work/visual-review.json` after real image inspection, or u
 | `reason` | string/null | Required and non-empty for `unavailable`; state why image inspection could not be performed. |
 | `reviewed_at` | string/null | Optional ISO-8601 inspection timestamp. |
 
-`pass` with a missing page or unresolved `error` is invalid. For `issues`, an unresolved error makes root `partial` with `VISUAL_REVIEW_ISSUES_ERROR`; full-page review with only non-errors may be non-blocking, but incomplete coverage remains partial. A valid `unavailable` record always yields `VISUAL_REVIEW_UNAVAILABLE` and root `partial`; it never fabricates approval. All invalid records retain the mechanical result separately and cannot be used to obtain root `ok`.
+`pass` with a missing page or unresolved `error` is invalid. For `issues`, an explicit unresolved error makes root `partial` with `VISUAL_REVIEW_ISSUES_ERROR`; non-error observations are disclosed without blocking. `unavailable` yields `VISUAL_REVIEW_UNAVAILABLE` and never fabricates approval. Invalid/missing records are reported as non-blocking visual metadata; mechanical delivery remains independently `ok` or `partial`.
 
 Run `python3 /skills/weekly-skill/scripts/ppt.py review` after writing the record. This command reloads the saved delivery state, checks current artifact hashes, reruns necessary final checks, and rewrites result/report outputs only. It does **not** rewrite the PPTX, rerender, or add version/change rounds. The resulting root `visual_review` stores the record, state, hashes, coverage, and validation errors; `mechanical_status` and `status_reason` distinguish mechanical failures, pending review, visual issues, and unavailable inspection. Existing `build`/`edit`/`adapt` deck fields and workorder assessments are unchanged.
 

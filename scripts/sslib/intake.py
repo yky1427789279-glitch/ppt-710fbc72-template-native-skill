@@ -983,6 +983,19 @@ def _classify_layout(name: str, placeholders: list[dict[str, Any]]) -> dict[str,
     }
 
 
+def _protected_part_hashes(path: str | Path) -> dict[str, str]:
+    """SHA-256 of template-owned package parts (masters/layouts/theme/notesMaster)."""
+    result: dict[str, str] = {}
+    try:
+        with zipfile.ZipFile(path) as archive:
+            for name in sorted(archive.namelist()):
+                if name.startswith(("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/", "ppt/notesMasters/")):
+                    result[name] = sha256_file_bytes(archive.read(name))
+    except Exception:
+        return {}
+    return result
+
+
 def profile_template(pptx_path: str | Path) -> dict[str, Any]:
     path = Path(pptx_path)
     info: dict[str, Any] = {
@@ -1038,11 +1051,20 @@ def profile_template(pptx_path: str | Path) -> dict[str, Any]:
     master_count = len(prs.slide_masters)
     master_shape_counts = []
     master_records = []
+    protected_parts = _protected_part_hashes(path)
     try:
         for master_index, master in enumerate(prs.slide_masters):
             shape_count = len(list(master.shapes))
             master_shape_counts.append(shape_count)
-            master_records.append({"index": master_index, "partname": str(master.part.partname), "shape_count": shape_count})
+            master_part = str(master.part.partname).lstrip("/")
+            master_records.append(
+                {
+                    "index": master_index,
+                    "partname": str(master.part.partname),
+                    "shape_count": shape_count,
+                    "sha256": protected_parts.get(master_part),
+                }
+            )
     except Exception:
         pass
 
@@ -1079,6 +1101,8 @@ def profile_template(pptx_path: str | Path) -> dict[str, Any]:
             "theme": theme,
             "masters": master_count,
             "master_records": master_records,
+            "protected_parts": protected_parts,
+            "protected_part_count": len(protected_parts),
             "layouts": layouts,
             "slides": slides,
             "slide_count": len(slides),
@@ -1396,18 +1420,28 @@ def build_brief(
         interpreted["starting_deck_path"] = str(Path(overrides["starting_deck"]).resolve())
         interpreted["starting_deck_source"] = "cli --starting-deck override"
 
-    # no explicit mode: a starting deck under editing/ or adaptation/ (with no target template) means edit/adapt
+    # no explicit mode: a real starting deck is a strong signal for edit/adapt.
+    # A distinct target template makes this an adapt (migration); the same deck
+    # as template or no target template means edit.
     mode_explicit = bool(interpreted.get("mode_source")) and not str(interpreted.get("mode_source")).startswith("default(")
     if not mode_explicit and not overrides.get("mode"):
         pptx_files = [f for f in files if f["kind"] == "pptx"]
-        editing_pptx = [f for f in pptx_files if any(seg in f["rel_path"].lower() for seg in ("editing/", "adaptation/"))]
+        editing_pptx = [f for f in pptx_files if any(seg in f["rel_path"].lower() for seg in ("editing/", "adaptation/", "starting-deck", "starting_deck", "initial-deck", "initial_deck"))]
         template_pptx = [f for f in pptx_files if "template" in f["rel_path"].lower() or "模板" in f["rel_path"]]
-        if editing_pptx and not template_pptx:
-            hint_mode = "adapt" if "adaptation/" in editing_pptx[0]["rel_path"].lower() else "edit"
+        starting_pptx = editing_pptx or [
+            f
+            for f in pptx_files
+            if f not in template_pptx and any(k in f["rel_path"].lower() for k in ("starting", "initial", "draft", "source-deck", "input-deck", "初稿"))
+        ]
+        if starting_pptx:
+            template_paths = {str(Path(f["path"]).resolve()) for f in template_pptx if f.get("path")}
+            starting_paths = {str(Path(f["path"]).resolve()) for f in starting_pptx if f.get("path")}
+            distinct_template = any(p not in template_paths for p in starting_paths) and bool(template_paths)
+            hint_mode = "adapt" if distinct_template or ("adaptation/" in starting_pptx[0]["rel_path"].lower() and not template_paths) else "edit"
             interpreted["mode"] = hint_mode
-            interpreted["mode_source"] = f"heuristic: starting deck at {editing_pptx[0]['rel_path']} and no target-template.pptx; no explicit mode in workorder/case/task.md"
+            interpreted["mode_source"] = f"heuristic: real starting deck at {starting_pptx[0]['rel_path']}; distinct target template={distinct_template}; no explicit mode in workorder/case/task.md"
             interpreted["open_questions"].append(
-                f"No explicit mode; inferred '{hint_mode}' from the presence of {editing_pptx[0]['rel_path']} (no template file). Override with --mode build if a fresh deck was actually requested."
+                f"No explicit mode; inferred '{hint_mode}' from the starting deck at {starting_pptx[0]['rel_path']}. Override with --mode build if a fresh deck was actually requested."
             )
 
     assets = select_assets(

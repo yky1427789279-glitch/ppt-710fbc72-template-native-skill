@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any, Iterable
 
 SKILL_NAME = "weekly-skill"
-SKILL_VERSION = "2.0.0"
+SKILL_VERSION = "2.2.0"
 SCHEMA_NS = "academic-slides"
 DEFAULT_INPUT_DIR = "/input"
 DEFAULT_WORK_DIR = "/app/work"
@@ -39,6 +39,9 @@ OUTPUT_CONTRACT_FIELDS = [
     "content_map",
     "compliance_checks",
     "exceptions",
+    "sources",
+    "uncertainty",
+    "change_records",
 ]
 
 
@@ -107,7 +110,7 @@ def read_json(path: str | Path, default: Any = None) -> Any:
 load_json = read_json  # compatibility alias used by the adapted static QA module
 
 
-def write_json(path: str | Path, value: Any) -> Path:
+def write_json(path: str | Path, value: Any, *, compact: bool = False) -> Path:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     descriptor, temporary_name = tempfile.mkstemp(
@@ -116,7 +119,10 @@ def write_json(path: str | Path, value: Any) -> Path:
     temporary_path = Path(temporary_name)
     try:
         with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as stream:
-            json.dump(value, stream, ensure_ascii=False, indent=2)
+            if compact:
+                json.dump(value, stream, ensure_ascii=False, separators=(",", ":"))
+            else:
+                json.dump(value, stream, ensure_ascii=False, indent=2)
             stream.write("\n")
             stream.flush()
             os.fsync(stream.fileno())

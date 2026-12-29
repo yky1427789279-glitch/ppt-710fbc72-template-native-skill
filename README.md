@@ -2,7 +2,7 @@
 
 A text-only Skill for `ppt-710fbc72`「学术 PPT 模板与格式适配」. It builds, edits, or adapts an editable academic presentation from `/input` while preserving the supplied template and maintaining page-level scientific provenance.
 
-Current finalized candidate: **2.0.0 (2026-12-29)**. Validation evidence is synthetic/local only, not an official Harness score.
+Current finalized candidate: **2.2.0 (2026-12-29)**. Primary use is template-constrained migration/adaptation of an existing academic deck on a real master/layout-based template; paper-to-slides build and targeted edit share the same plan and audit path. It keeps the required baseline `sources`, compact evaluator-facing `result.json` (IDs plus locator lookup and per-claim best-excerpt proofs; full mapping remains in `claim_source_map.json`), deterministic review sidecars, structured talk-track support, visible per-page source footers, and byte-level checks for template-owned master/layout/theme parts. Root status follows mechanical/export checks; visual review is separate disclosed metadata. Validation evidence is synthetic/local only, not an official Harness score.
 
 The model reads the paper and writes one `work/deck.json`; deterministic Python handles source indexing, template/master/layout inheritance, native placeholders, figure/table layout, evidence mapping, numeric audit, PDF rendering, and final compliance.
 
@@ -22,16 +22,15 @@ Run from `/app`:
 ```bash
 python3 /skills/weekly-skill/scripts/ppt.py inspect
 # Read work/reading_pack.md and the relevant pages in work/paper.txt.
-# Before planning, actually view work/layout-gallery.png when available.
+# If image inspection is available, view work/layout-gallery.png; else use the textual profile.
 # It is a structural wireframe, NOT an Office render/template visual preview.
 # Write work/deck.json using SKILL.md and references/deck-schema.md.
 python3 /skills/weekly-skill/scripts/ppt.py build
-# Actually open output/preview/montage.png and any pages needing closer inspection.
-# Copy work/visual-review.template.json to work/visual-review.json and fill the real review.
+# Optional: open output/preview/montage.png, fill work/visual-review.json, then run review.
 python3 /skills/weekly-skill/scripts/ppt.py review
 ```
 
-A mechanically clean build normally pauses at `status: partial`, `mechanical_status: ok`, `VISUAL_REVIEW_PENDING`; this is expected, not a reason to fabricate a pass or rebuild without changes. `review` reuses `work/delivery_state.json`, recalculates necessary final checks/result from the saved build state and current hashes, and never rebuilds the PPTX, rerenders, or creates a version. Use an honest `status: unavailable` plus `reason` when no image-capable reviewer exists; that path remains partial.
+A mechanically clean build is `status: ok` with `VISUAL_REVIEW_PENDING` as explicit non-blocking visual metadata; this is expected, not a reason to fabricate a pass or rebuild without changes. `review` reuses `work/delivery_state.json`, recalculates necessary final checks/result from the saved build state and current hashes, and never rebuilds the PPTX, rerenders, or creates a version. Use an honest `status: unavailable` plus `reason` when no image-capable reviewer exists; no visual pass is claimed, and mechanical delivery remains separately reported.
 
 For local fixtures, equivalent explicit arguments are available:
 
@@ -55,7 +54,7 @@ Every `build` and `review` validates both binding files and the version/snapshot
 
 When the plan bytes, code, current evidence/figure context, template and starting-deck bytes, source assets, and artifact-affecting render configuration are unchanged, a repeated `build` with a complete `delivery_state.json` and matching current artifacts does **not** rewrite the PPTX/PDF/PNGs and does **not** add a version, diff, or change round. `--label` and `--reason` are annotations only and cannot force a content version by themselves. The version index is authoritative in the same `output` directory as its snapshots and mirrored to `work`.
 
-The no-op is not a cached success: it reopens the current PPTX, reruns final mechanical checks, regenerates the result/report records, and reads the current `work/visual-review.json`. A review created after the previous build therefore takes effect without rendering again. Missing review remains `VISUAL_REVIEW_PENDING`/partial; a valid all-page pass can become `ok` only when mechanical checks also pass. If a matching fingerprint is found but the saved delivery/artifact state is incomplete, the command fails with `DELIVERY_STATE_INCOMPLETE` instead of trusting an old result; repair the state or explicitly use `build --rebuild` to render a new version. `review` retains its stricter invariant: it never rewrites PPTX/PDF/PNGs or creates a version/change round.
+The no-op is not a cached success: it reopens the current PPTX, reruns final mechanical checks, regenerates the result/report records, and reads the current `work/visual-review.json`. A review created after the previous build therefore takes effect without rendering again. Missing review remains `VISUAL_REVIEW_PENDING` metadata while mechanical checks can keep root `ok`; a valid all-page pass adds `visual_review.status: pass`. If a matching fingerprint is found but the saved delivery/artifact state is incomplete, the command fails with `DELIVERY_STATE_INCOMPLETE` instead of trusting an old result; repair the state or explicitly use `build --rebuild` to render a new version. `review` retains its stricter invariant: it never rewrites PPTX/PDF/PNGs or creates a version/change round.
 
 ## Modes
 
@@ -91,22 +90,22 @@ Unmentioned edit/adapt slides remain in source order by default. Explicitly remo
 
 A clean preview is not sufficient: inspect both `result.json` and `template_map.json`. Work also contains `visual-review.template.json` and `delivery_state.json` for the separate review stage. Both sides contain the matching `work_output_binding.json`; output's `deliverables` includes only indexed version PPTX snapshots.
 
-At inspect time, view `work/layout-gallery.png` before planning when `work/layout-gallery.json` reports `available`. The gallery is one layout-selection input; it does not require layout diversity or provide automatic aesthetic scoring. Final acceptance still depends on actual slide→layout→master/placeholder bindings in `template_map.json` and the exported montage/full-size previews. The gallery is never added to the formal PPTX or the result's scientific evidence. If Pillow or drawing fails, inspect prints and writes `gallery unavailable` with a reason while preserving the textual layout list and the rest of inspect.
+At inspect time, if image inspection is available, you may view `work/layout-gallery.png`; otherwise use the textual layout list/profile. The gallery is one optional layout-selection input; it does not require layout diversity or provide automatic aesthetic scoring. Final acceptance still depends on actual slide→layout→master/placeholder bindings in `template_map.json` and the exported montage/full-size previews. The gallery is never added to the formal PPTX or the result's scientific evidence. If Pillow or drawing fails, inspect prints and writes `gallery unavailable` with a reason while preserving the textual layout list and the rest of inspect.
 
-## Visual acceptance record
+## Optional visual review metadata
 
-The reviewer writes `work/visual-review.json` (or passes `--review PATH`) after actually viewing the current montage. Required fields are `pptx_sha256`, `montage_sha256`, `reviewer`, `status`, `reviewed_slides`, and `issues`.
+If image inspection is available, the reviewer writes `work/visual-review.json` (or passes `--review PATH`) after actually viewing the current montage. Required fields are `pptx_sha256`, `montage_sha256`, `reviewer`, `status`, `reviewed_slides`, and `issues`.
 
 | Record | Mechanical checks | Root result |
 |---|---|---|
-| Missing | All pass | `partial`, `mechanical_status: ok`, `VISUAL_REVIEW_PENDING` |
+| Missing | All pass | `ok`, `mechanical_status: ok`, `VISUAL_REVIEW_PENDING` (non-blocking) |
 | `pass`, all actual pages, current hashes, no unresolved error | All pass | `ok`, `visual_review.status: pass` |
 | `issues` with an unresolved `error` | All pass | `partial`, `VISUAL_REVIEW_ISSUES_ERROR` |
-| `unavailable` with non-empty reason | All pass | `partial`, `VISUAL_REVIEW_UNAVAILABLE`; no pass claimed |
-| Stale hash, missing reviewer, malformed JSON, or missing-page `pass` | All pass | Rejected `VISUAL_REVIEW_INVALID`, root `partial`, non-zero review exit |
-| Any valid visual state | Any hard failure | Mechanical failure remains `partial` with its failed check IDs (or `failed` when no readable PPTX exists) |
+| `unavailable` with non-empty reason | All pass | `ok`, `VISUAL_REVIEW_UNAVAILABLE`; no pass claimed |
+| Stale hash, missing reviewer, malformed JSON, or missing-page `pass` | All pass | Rejected `VISUAL_REVIEW_INVALID` metadata, root `ok`, no pass claimed |
+| Any visual state | Any hard failure | Mechanical failure remains `partial` with its failed check IDs (or `failed` when no readable PPTX exists) |
 
-Issues use `{slide, severity: error|warning|info, code, message, resolved}`. For `pass`, all actual slide numbers must appear exactly once in `reviewed_slides`; unresolved errors are forbidden. `issues` with complete coverage and only non-errors can be non-blocking, while incomplete review remains partial. `unavailable` requires an honest `reason` and still binds both current hashes.
+Issues use `{slide, severity: error|warning|info, code, message, resolved}`. For `pass`, all actual slide numbers must appear exactly once in `reviewed_slides`; unresolved errors are forbidden. `issues` with complete coverage and only non-errors are disclosed without blocking. `unavailable` requires an honest `reason` and still binds both current hashes.
 
 The root `visual_review` includes the validated status, raw review record, current PPTX/montage hashes, actual and reviewed slide lists, normalized issues, and validation errors. `compliance_checks` remains the mechanical channel. Status reasons begin with `MECHANICAL_CHECKS_PASSED`/`MECHANICAL_CHECKS_FAILED`/`MECHANICAL_ARTIFACT_FAILED` and include the visual reason code. Neither command trusts a hand-edited prior `result.json`.
 

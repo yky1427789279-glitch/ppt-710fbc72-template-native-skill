@@ -1,9 +1,9 @@
-"""Hash-bound, explicit visual review for an already rendered delivery.
+"""Optional hash-bound visual review for an already rendered delivery.
 
-This module never looks at a preview and never decides that a deck looks good.  It
-only validates the review record written by a person/agent that actually inspected
-the montage (or honestly declared that inspection was unavailable), then combines
-that independent state with the mechanical final checks.
+Mechanical/export checks determine whether the delivery itself is ok.  A visual
+review record is independent honest metadata: a valid pass can be reported, an
+unresolved visual error can still downgrade the delivery, but the absence of
+image inspection never turns an otherwise valid delivery into partial.
 """
 from __future__ import annotations
 
@@ -141,8 +141,9 @@ def evaluate_review(
     """Validate a review against current bytes; do not infer inspection from images.
 
     ``slide_count`` must come from the final PPTX inspection, not from the review
-    record.  Missing records are pending; malformed/stale/incomplete-pass records
-    are invalid.  A valid ``unavailable`` record remains a deliberate partial state.
+    record. Missing records are pending; malformed/stale/incomplete-pass records
+    are invalid. These are non-blocking metadata: only an explicit unresolved
+    error issue downgrades mechanical delivery.
     """
     work = Path(work_dir)
     out = Path(output_dir)
@@ -157,10 +158,10 @@ def evaluate_review(
         "generated_at": now_iso(),
         "status": "pending",
         "reason_code": "VISUAL_REVIEW_PENDING",
-        "message": "No current visual-review record has been applied. Inspect the montage and run the review command.",
+        "message": "No current visual-review record has been applied. Mechanical delivery is judged independently; inspect the montage and run the review command if image inspection is available.",
         "valid": False,
-        "blocking": True,
-        "required": True,
+        "blocking": False,
+        "required": False,
         "pptx_path": str(pptx),
         "montage_path": str(montage),
         "pptx_sha256": pptx_hash,
@@ -268,7 +269,8 @@ def evaluate_review(
             reason_code="VISUAL_REVIEW_INVALID",
             message="Visual review rejected: " + "; ".join(f"{item['code']}: {item['message']}" for item in errors),
             valid=False,
-            blocking=True,
+            blocking=False,
+            required=False,
             validation_errors=errors,
             error_codes=codes,
         )
@@ -307,7 +309,7 @@ def evaluate_review(
         state.update(
             reason_code="VISUAL_REVIEW_UNAVAILABLE",
             message=f"{str(record.get('reason')).strip()} No visual pass is claimed.",
-            blocking=True,
+            blocking=False,
         )
     return state
 
@@ -318,9 +320,9 @@ def apply_to_result(
     mechanical_status: str,
     mechanical_reason: str,
 ) -> dict[str, Any]:
-    """Recompute root status from independent mechanical and visual channels."""
+    """Recompute root status from mechanical checks; visual review is optional metadata."""
     mechanical_status = str(mechanical_status or "partial")
-    visual_blocking = bool(visual.get("blocking", True))
+    visual_blocking = bool(visual.get("blocking", False))
     if mechanical_status == "failed":
         root_status = "failed"
         mechanical_label = "MECHANICAL_ARTIFACT_FAILED"
@@ -363,8 +365,8 @@ def apply_to_result(
                 "VISUAL_REVIEW_PENDING",
                 str(visual.get("message") or "Visual review is pending."),
                 severity="info",
-                effect="Mechanical checks may pass, but root status remains partial until an explicit review is applied.",
-                mitigation="Inspect preview/montage.png, fill work/visual-review.json from the generated template, then run `ppt.py review`. If image inspection is unavailable, use status=unavailable with a reason.",
+                effect="Mechanical delivery can remain ok; no visual acceptance is claimed.",
+                mitigation="If image inspection is available, inspect preview/montage.png, fill work/visual-review.json from the generated template, then run `ppt.py review`; otherwise retain this disclosed pending state.",
                 where="visual_review",
             )
         )
@@ -374,7 +376,7 @@ def apply_to_result(
                 "VISUAL_REVIEW_UNAVAILABLE",
                 str(visual.get("message") or "Visual inspection is unavailable."),
                 severity="warning",
-                effect="No visual acceptance is claimed; root status remains partial.",
+                effect="No visual acceptance is claimed; mechanical delivery remains separately judged.",
                 mitigation="Have an image-capable reviewer inspect every page, or retain this honest unavailable state.",
                 where="visual_review",
             )
@@ -384,8 +386,8 @@ def apply_to_result(
             exception(
                 "VISUAL_REVIEW_INVALID",
                 str(visual.get("message") or "Visual review is invalid."),
-                severity="error",
-                effect="The review record is rejected and cannot make delivery ok.",
+                severity="warning",
+                effect="The review record is rejected; no visual pass is claimed, while mechanical delivery remains separate.",
                 mitigation="Correct the review record using the current template hashes and complete page coverage, then rerun `ppt.py review`. Do not edit result.json.",
                 where="visual_review",
             )

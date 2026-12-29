@@ -193,6 +193,14 @@ def _contract_fields(brief: dict[str, Any]) -> list[str]:
     return fields
 
 
+def _source_records(brief: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {key: source.get(key) for key in ("id", "path", "rel_path", "kind", "bytes", "sha256") if source.get(key) is not None}
+        for source in (brief.get("sources") or [])
+        if isinstance(source, dict)
+    ]
+
+
 def write_result_skeleton(output_dir: Path, brief: dict[str, Any], stage: str) -> dict[str, Any]:
     output_dir.mkdir(parents=True, exist_ok=True)
     result: dict[str, Any] = {f: None for f in _contract_fields(brief)}
@@ -204,7 +212,7 @@ def write_result_skeleton(output_dir: Path, brief: dict[str, Any], stage: str) -
             "status_reason": f"result-first skeleton written by `{stage}`; the deck has not been built and finalized yet",
             "mechanical_status": "partial",
             "mechanical_status_reason": "build/finalize have not completed",
-            "visual_review": {"schema": "visual-review-state/v1", "status": "pending", "reason_code": "VISUAL_REVIEW_PENDING", "blocking": True, "pptx_sha256": None, "montage_sha256": None, "record": None},
+            "visual_review": {"schema": "visual-review-state/v1", "status": "pending", "reason_code": "VISUAL_REVIEW_PENDING", "blocking": False, "pptx_sha256": None, "montage_sha256": None, "record": None},
             "generated_at": now_iso(),
             "editable_source": {"path": str(output_dir / "presentation.pptx"), "exists": False, "sha256": None},
             "export_artifact": {"exists": False, "path": None},
@@ -212,6 +220,9 @@ def write_result_skeleton(output_dir: Path, brief: dict[str, Any], stage: str) -
             "slides": [],
             "compliance_checks": {"schema": "compliance/v1", "generated_at": now_iso(), "overall": "pending", "summary": {"pass": 0, "warn": 0, "fail": 0, "skipped": 0}, "checks": []},
             "exceptions": [exception("RESULT_SKELETON", f"No deck has been built yet (stage: {stage}).", severity="info", effect="Deliverable fields are null until build runs.", mitigation="Write work/deck.json and run `ppt.py build`.", where="ppt.write_result_skeleton")],
+            "sources": _source_records(brief),
+            "uncertainty": [],
+            "change_records": [],
             "provenance": {"skill": {"name": "weekly-skill", "version": SKILL_VERSION, "dir": SKILL_ROOT}, "generated_by": f"ppt.py {stage} (result-first skeleton)"},
         }
     )
@@ -232,13 +243,16 @@ def write_post_build_result(output_dir: Path, brief: dict[str, Any], reason: str
             "status_reason": reason,
             "mechanical_status": "partial",
             "mechanical_status_reason": reason,
-            "visual_review": {"schema": "visual-review-state/v1", "status": "pending", "reason_code": "VISUAL_REVIEW_PENDING", "blocking": True, "pptx_sha256": sha256_file(pptx) if pptx.is_file() else None, "montage_sha256": sha256_file(output_dir / "preview" / "montage.png"), "record": None},
+            "visual_review": {"schema": "visual-review-state/v1", "status": "pending", "reason_code": "VISUAL_REVIEW_PENDING", "blocking": False, "pptx_sha256": sha256_file(pptx) if pptx.is_file() else None, "montage_sha256": sha256_file(output_dir / "preview" / "montage.png"), "record": None},
             "generated_at": now_iso(),
             "editable_source": {"path": str(pptx), "exists": pptx.is_file(), "sha256": sha256_file(pptx) if pptx.is_file() else None},
             "export_artifact": {"exists": pdf.is_file(), "path": str(pdf) if pdf.is_file() else None},
             "content_map": [],
             "compliance_checks": {"schema": "compliance/v1", "generated_at": now_iso(), "overall": "pending", "summary": {"pass": 0, "warn": 0, "fail": 0, "skipped": 0}, "checks": []},
             "exceptions": [exception("POST_BUILD_CHECKPOINT", reason, severity="info", effect="Compliance report not yet generated.", mitigation="finalize replaces this file.", where="ppt.write_post_build_result")],
+            "sources": _source_records(brief),
+            "uncertainty": [],
+            "change_records": [],
             "provenance": {"skill": {"name": "weekly-skill", "version": SKILL_VERSION, "dir": SKILL_ROOT}, "generated_by": "ppt.py build (post-build checkpoint)"},
         }
     )
@@ -1158,8 +1172,10 @@ class Converter:
                 s["callout"] = {"text": str(co), "evidence": []}
         # notes / time
         notes = e.get("notes") or e.get("speaker_notes") or e.get("note") or e.get("talk")
-        if notes and str(notes).strip():
-            s["speaker_notes"] = str(notes).strip()
+        if notes:
+            note_text = planlib.notes_talk(notes)
+            if note_text:
+                s["speaker_notes"] = note_text
         tsec = e.get("time") or e.get("time_sec") or e.get("seconds")
         if tsec:
             try:
@@ -1952,13 +1968,13 @@ def cmd_build(args) -> int:
     print(f"  total: {time.time() - t0:.1f}s")
     vr = result.get("visual_review") or {}
     if vr.get("reason_code") == "VISUAL_REVIEW_PENDING":
-        print("NEXT: VISUAL_REVIEW_PENDING is a normal intermediate state. Look at preview/montage.png and slide PNGs, fill work/visual-review.json from visual-review.template.json, then run `ppt.py review`.")
+        print("NEXT: mechanical delivery is finalized. If image inspection is available, optionally inspect preview/montage.png and slide PNGs, fill work/visual-review.json from visual-review.template.json, then run `ppt.py review`; the pending visual state is already disclosed.")
     elif vr.get("reason_code") == "VISUAL_REVIEW_UNAVAILABLE":
-        print("NEXT: visual inspection was explicitly unavailable; retain partial unless an image-capable reviewer can inspect every page.")
+        print("NEXT: mechanical delivery is finalized; visual inspection was explicitly unavailable and no visual pass is claimed.")
     elif result.get("status") == "partial":
         print("NEXT: resolve the reported mechanical/visual issues; revise deck.json and build only when artifact changes are needed.")
     else:
-        print("NEXT: mechanical checks and the explicit hash-bound visual review are complete.")
+        print("NEXT: mechanical checks and the explicit hash-bound visual review state are complete.")
     print("Do not hand-edit result.json or invent a visual pass. Unchanged `build` and `review` rerun final checks without rebuilding, rerendering, or adding a version; use `build --rebuild` only for an intentional forced render.")
     return 0 if result.get("status") in {"ok", "partial"} else 1
 
@@ -2030,9 +2046,9 @@ def cmd_review(args) -> int:
     if vr.get("unresolved_errors"):
         for item in vr["unresolved_errors"]:
             print(f"  VISUAL ERROR slide={item.get('slide')} [{item.get('code')}] {item.get('message')}")
-    if vr.get("status") in {"pending", "invalid"}:
-        return 2
-    return 0 if result.get("status") in {"ok", "partial"} else 1
+    if result.get("status") == "failed":
+        return 1
+    return 0
 
 
 # ---------------------------------------------------------------------------

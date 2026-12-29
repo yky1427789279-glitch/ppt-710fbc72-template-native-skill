@@ -1,14 +1,16 @@
-# SUBMISSION — `weekly-skill`：模板原生、证据可审计的学术 PPT
+# SUBMISSION — `weekly-skill`：真实模板约束下的学术迁移与证据审计
 
-**定稿版本：2.0.0（2026-12-29）。** 本提交物是可安装 Skill，根目录为 `SKILL.md`，评测安装路径为 `/skills/weekly-skill`。包内仅含 UTF-8 文本，不含二进制、账号凭证、预制正式答案或符号链接。独立公开仓库地址见 `GITHUB_URL.txt`，仓库用于审阅同版脚本与文本证据。
+**定稿版本：2.2.0（2026-12-29）。** 本提交物是可安装 Skill，根目录为 `SKILL.md`，评测安装路径为 `/skills/weekly-skill`。包内仅含 UTF-8 文本，不含二进制、账号凭证、预制正式答案或符号链接。独立公开仓库地址见 `GITHUB_URL.txt`，仓库用于审阅同版脚本与文本证据。2.2.0 以真实模板约束下的学术 deck 迁移/适配为主问题，同时保留从论文生成和定向 edit；结果继续保留 `sources`、证据映射和紧凑表示。
 
 ## 好任务
 
-学术 PPT 适配同时受科学内容与演示文档结构约束。仅把论文段落装入新模板，容易产生四类实质性错误：母版或版式关系被破坏；原图裁切、表格图片化或图表来源丢失；长文本和封面元数据溢出；edit/adapt 中未授权页面、备注、段落或表格被改写。
+本题真正困难的不是“生成几页像 PPT 的文字”，而是：给定一个真实的 master/layout-based 模板与已有学术 deck，在不破坏母版、版式、主题和页脚几何，不丢失原图、原生表格、备注与来源，也不把未授权页面改写的前提下，把内容重新组织成可讲的页序。通用 LLM 常把段落重新贴进默认模板，母版继承只是视觉近似；裸 python-pptx 脚本能写入文本框，却很难稳定证明占位符属于实际 layout、图表等比、数字有证据、导出后文本仍在；模板工具又往往只解决配色，不留下可读回的页级证据。
 
-本题要求模型在有限请求与时间预算内完成 build/edit/adapt，并交付可编辑 PPTX、PDF、预览和合同化结果。可靠方案需要把科研判断与文档工程分开：模型负责阅读证据、组织论证和撰写讲稿；确定性脚本负责模板继承、占位符绑定、图表落版、数字审计、渲染和失败报告。最终验收对象不是 JSON 中的自述，而是实际 PPTX、PDF 和预览。
+因此本作品把问题收窄为 **模板约束下的学术迁移/适配 + 页级科学溯源**：模型只负责阅读证据、组织主张和写讲稿；确定性脚本负责真实模板继承、占位符绑定、原生图表表格、数字审计、导出读回和失败披露。从论文生成新 deck 作为同一管线的扩展模式，不另造一套视觉系统。
 
 ## 好作品
+
+主路径是 **template-constrained migration/adaptation**：`inspect` 同时读取目标模板与起始 deck，确认 mode、页数、锁定页、原图/表格/备注与 layout；模型只写一份 `deck.json`，`build` 在目标模板上保留或重建实际页面，`review` 只可选地追加哈希绑定的视觉元数据。若输入是从论文生成的新 deck，则复用同一计划、证据和验证管线；定向 edit 则原地保留未触碰页。不得用“看起来像模板”的自定义视觉系统绕过真实模板继承。
 
 ### 三阶段、一个计划文件
 
@@ -50,7 +52,7 @@ python3 /skills/weekly-skill/scripts/ppt.py review
 
 ## 好效果
 
-以下是 **2026-12-29、2.0.0 定稿的 synthetic/local 回归**，不是官方 Harness 成绩，也不是官方固定案例结果。运行环境为 Python 3.12.10 与 LibreOffice 26.8.4.1。完整 `next/tests` 发现套件在两个 LibreOffice 集成开关均启用后，实际 unittest 结果为 **Ran 59 tests，OK，无 skip（84.245 s）**，包含 readability、真实 LibreOffice 表格、视觉审核和 pairing/no-op 集成。这里只采用 unittest 的实际输出，不采用主 Agent shell 管道对 stderr 的误标，也不声称 shell exit 0。
+以下合成与本地回归的基础是 **2026-12-29 的 2.0.0 定稿**；2.1.0 增加结果合同/审阅附件，2.2.0 将 root 状态与可选视觉元数据解耦、增加模板保护部件字节审计，并收窄主问题叙事。运行环境为 Python 3.12.10 与 LibreOffice 26.8.4.1。完整 `next-fix/tests` 发现套件在两个 LibreOffice 集成开关均启用后，实际 unittest 结果为 **Ran 67 tests，OK，无 skip（105.127 s）**，包含 readability、真实 LibreOffice 表格、视觉审核、pairing/no-op 集成，以及 `sources` 基线、紧凑映射、结构化讲稿、审阅附件、模板字节审计和起始 deck 模式推断测试。这里只采用 unittest 的实际输出，不采用主 Agent shell 管道对 stderr 的误标，也不声称 shell exit 0。
 
 ### 六案例最终结果
 
@@ -76,18 +78,27 @@ python3 /skills/weekly-skill/scripts/ppt.py review
 - 新 work/output 的真实 inspect 将三个整数 workorder index 分别解析为目标 **4 / 6 / 7**，`target_source` 均为 `index`，仅 **lock 7**，unmapped 为空。build 的数字审计为 46 checked / 42 matched / 4 years_exempt / **0 unmatched**；workorder 三项均 applied 到 4/6/7；第6/7/8页三个原生表的单元格与 caption 全部读回一致；模板指纹和尺寸一致，placeholder、静态 QA、PDF/PNG、文本完整性和机械总检查均通过。
 - build 后正常处于 mechanical ok / visual pending；随后实际用 `read_image` 查看当前 montage 的全部10页及 slide-03、04、06、07、08、09、10 全尺寸 PNG，写入绑定当前哈希的真实 visual-review，再运行 review。最终 root / mechanical / visual = **ok / ok / pass**，compliance = **25 / 0 / 0 / 2**；仍只有第3页一项非阻塞视觉 warning，无 error 级问题，因此没有为视觉效果修改 plan 或功能代码。
 - review 前后 21 个受监视文件的 bytes/SHA-256 全部一致；PPTX/PDF/PNG、版本快照与 diff 的 mtime 也不变，版本保持 v1、change round 保持 1。output 下 `versions.json` 与 `change_records.json` 两个镜像仅刷新 mtime，内容和哈希不变，已单独披露。终稿 PPTX SHA-256 为 `c9755d592981e0c5261b409f7a942fe44e81930bb9a022506ef6394b14ffb378`，montage SHA-256 为 `c156215099a0779ed373fac4181ed813515d1e8809e7c8375c960ef55381190b`。
+- 2.2.0 在同一真实计划上重新构建，build 后 `result.json` 为 **99,793 bytes**；随后执行一次没有视觉记录的 `review`（返回 0）后为 **100,014 bytes**：root / mechanical / visual = **ok / ok / pending**，`visual_review.blocking=false`，顶层 `sources` 为1条论文记录，compliance = **25 / 0 / 0 / 2**。模板保护部件读回 **25/25 全部保留**（最终包另含3个新建 notesMaster/theme 部件，全部列明为允许新增）；结果保留10页 content map、179个定位索引和60条主张的最佳摘录，完整映射仍在 `claim_source_map.json`。本次 PPTX SHA-256 为 `deeb26baaab15e395b6cd7f9e9495d88d6ad25917393a936447c322e3e3c6bda`，montage SHA-256 为 `21ca4ebd5531d5cfc3beb9c4bc37a10c60e260952906990cb18d552ac0a7faa1`。
+- 候选同时新增 `evidence-map.md`、`evidence-map.json`、`speaker-notes.md`、`verification.json` 和 `template-verification.json` 五个确定性审阅附件，均从最终 PPTX/PDF、模板映射和证据记录读回生成；`notes` 现在也接受 `transition/emphasis/backup/limits` 结构化讲稿对象。
 
 ### 可复现性、已知评测状态与边界
 
-六案例证据位于 `next/regression/v2-complete-20261229-003741/`；本次 59 项 unittest 日志位于 `next/regression/v2-final-real-20261229-022626/unittest-all-lo.stderr.txt`；本次真实复核的总审计、视觉记录和 invariance 证据位于 `next/regression/v2-final-real-20261229-022626/final-real-audit.json`、`work/visual-review.json`、`review-invariance.json`。这些回归二进制和日志均不进入提交包。包内 CLI 支持显式 input/deck/work/output，依赖、失败路径和字段约束见 `README.md`、`references/failure-playbook.md` 与 `references/deck-schema.md`。
+六案例 2.0.0 证据位于 `next/regression/v2-complete-20261229-003741/`；当前 67 项 unittest 日志位于 `next-fix/unittest-v22-final.log` 与 `unittest-v22-final.stderr.txt`；2.2.0 build-only 真实复核位于 `next-fix/regression/v25-real/`，其 `result.json` 绑定当前 PPTX/montage 哈希并保留 pending 视觉元数据。这些回归二进制和日志均不进入提交包。包内 CLI 支持显式 input/deck/work/output，依赖、失败路径和字段约束见 `README.md`、`references/failure-playbook.md` 与 `references/deck-schema.md`。
 
-**已知官方评测状态：** 已提交的第一版 Attempt **186256** 与 **197783** 均为 `evaluation_error`，没有有效官方分数；不得以旧回执中的占位值解释作品效果。本次 2.0.0 只做本地定稿，没有提交、发布或访问凭证，也没有官方成绩。
+**已知官方评测状态：** 第一版早期 Attempt **186256**、**197783** 为 `evaluation_error`；第一版重新提交的 Attempt **198453** 最终得 **24 分**。第二版 Attempt **197883**（`ARMI:2612.000189`）最终得 **57 分**，状态 `scored`、`scoreIsFinal=true`、`outcome=partial`，`harbor_errors=0`。因此 1.0.0→2.0.0 是已确认的正向提升，但 57 分仍有较大优化空间。本次 2.2.0 只做本地定稿，没有提交、发布或访问凭证，也没有官方成绩。
 
 当前本地覆盖中英文、4:3/16:9、build/edit/adapt、单图/双图、原生表格、锁定页、显式删页、负例、视觉审核和 no-op。多图源图内部文字仍小于正文、adapt 起始稿已有省略号标题，真实 Attention 第3页原图内部标签偏小，均已透明披露。未验证多母版真实商业模板的全部复杂组合、扫描 PDF OCR、macOS Keynote 渲染及官方固定案例；这里没有官方分数或可提交性保证。
 
 ### 工程创新点
 
-- 以最终 slide → layout → master → placeholder 关系和模板映射证明继承，而非以视觉相似代替模板适配。
+- 以最终 slide → layout → master → placeholder 关系和模板映射证明继承，并对参考模板的 master/layout/theme/notesMaster 部件做 SHA-256 字节级审计，而非以视觉相似代替模板适配。
 - 将科学证据与代理生成文件隔离，配合最终图片哈希、原生表格和逐图 caption 检查，阻断“计划写了就算完成”。
 - edit 使用内容 + XML/style + relationships 指纹，adapt 使用源内容保真，分别匹配原地修改和跨模板重建的实际不变量。
 - 以可编辑 partial 成果和具体失败原因替代静默降级，使科学不确定性与文档工程失败均可审计。
+
+### 创新边界（相对已有方案）
+
+- **通用 LLM 直接排版**：能写出像 PPT 的文字和配色，但母版/版式只是视觉近似，图号与证据容易脱节；本 Skill 保留参考模板保护部件字节，逐页读回实际 layout/placeholder，并让每个主张挂到可定位原文。
+- **裸 python-pptx / 模板工具的浅层套用**：能写文本框和复制模板，但字号、图表等比、表格单元格、备注分离和导出文本保真靠人工；本 Skill 把这些变成确定性的构建与读回检查，失败会落到具体 check 与异常。
+- **商业演示工具**：交互式、上手快，但通常产出私有或位图工程，批量一致性与页级证据链不可复跑；本 Skill 交付可编辑 PPTX、真实 PDF/PNG、模板映射、证据映射和版本记录，不替代科学结论审查或重新作图。
+- **相邻课题**：本课题只负责把论文/研究材料变成可讲、可核验、可编辑的学术演示；不负责科学发现、科研绘图重绘或写作润色。

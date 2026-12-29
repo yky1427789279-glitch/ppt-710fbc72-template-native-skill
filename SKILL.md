@@ -1,15 +1,17 @@
 ---
 name: weekly-skill
 description: >-
-  Build, edit, or adapt an evidence-traceable academic PPTX on the supplied template
-  from /input/case.json, a research paper, slide-workorder.json, and an optional starting
-  deck. Use for paper-to-slides, 论文转PPT, 学术PPT模板适配, presentation.pptx, build/edit/adapt
-  tasks. Three stages: scripts/ppt.py inspect, write deck.json + build, inspect montage + write visual-review.json, then scripts/ppt.py review.
+  Migrate, adapt, or build an evidence-traceable academic PPTX on a supplied
+  template from /input/case.json, paper, slide-workorder.json, and a starting deck
+  when present. Primary use: template-constrained migration/adaptation of an existing
+  deck; also paper-to-slides build and targeted edit. Use for 论文转PPT, 学术PPT模板适配,
+  presentation.pptx, build/edit/adapt. Workflow: scripts/ppt.py inspect, write deck.json
+  + build, then optional hash-bound review via scripts/ppt.py review.
 ---
 
 # Academic slides with template and evidence fidelity
 
-Use this Skill when the deliverable is an editable academic deck governed by a workorder and a supplied PPTX template or starting deck. Do not use it for a paper review, a poster, or an unconstrained marketing deck.
+Use this Skill when the deliverable is an editable academic deck governed by a workorder and a supplied PPTX template or starting deck. The primary problem is **template-constrained academic deck migration/adaptation with page-level scientific provenance**; paper-to-slides build and targeted edit use the same plan/audit path. Do not use it for a paper review, a poster, or an unconstrained marketing deck.
 
 The model reads the evidence and writes one `work/deck.json`. The scripts handle source indexing, template inheritance, native placeholders, text fitting, figure/table placement, numeric audit, rendering, and compliance. Do not write a one-off PPT renderer.
 
@@ -20,7 +22,7 @@ The model reads the evidence and writes one `work/deck.json`. The scripts handle
 3. Read the source before writing claims. Every quantitative claim needs a locator; never invent a value, condition, baseline, or conclusion.
 4. Preserve every source figure and table required by the task. Images retain aspect ratio and source identity; tables remain editable.
 5. `status: partial` with a specific reason is required when a hard requirement remains unresolved. Never edit `result.json` to hide a failure.
-6. Mechanical success is not visual acceptance. After `build`, actually view the montage and record a hash-bound review; never invent `pass`, reviewed pages, or a reviewer. If no image-capable tool is available, record `unavailable` and its reason, leaving root status `partial`.
+6. Mechanical success is not visual acceptance. If an image-capable tool is available, view the montage and record a hash-bound review; never invent `pass`, reviewed pages, or a reviewer. If image inspection is unavailable, record `unavailable` with a reason. Mechanical/export checks determine root `status`; visual review is separate disclosed metadata, and only an explicit unresolved visual `error` downgrades root.
 7. Keep one case in one bound `work`/`output` pair. Never mix a new work directory with an old output or vice versa. Let an unchanged complete build re-finalize safely; use `--rebuild` only when a new render/version is intentional.
 
 Native PowerPoint `chart` payloads are outside the implemented renderer. Any such input must produce `CHART_UNSUPPORTED` and a non-OK mechanical/root result; never silently drop it or pass an image off as a native chart. An original registered chart **figure** remains supported as an aspect-fitted image with its source caption. Structured source values may instead be rendered as a native table.
@@ -45,7 +47,7 @@ Inputs normally include:
 
 Read the printed brief and `work/brief.md`. They report the mode, slide count, workorder instructions, locked slides, template layouts, starting-deck titles, figure/table IDs, source outline, and time budget. Layout indices are global across masters; `M<n>:name` is the qualified selector.
 
-**Before planning pages or choosing a layout, actually open `work/layout-gallery.png` with an image-reading tool when its availability record says `available`.** The current implementation is explicitly a **structural wireframe, not an Office render or template visual preview**. Read each candidate's global index, `M<n>:name`, master identity, and placeholder type/rectangle; the wireframe scales the actual inspect-profile slide and placeholder EMU geometry and uses profiled theme colours. It does not show template artwork or prove visual quality. If the brief says `gallery unavailable`, read the reason in `work/layout-gallery.json` and use the existing textual layout list/profile; never claim to have viewed an image that was not produced.
+If an image-capable tool is available, you may open `work/layout-gallery.png`; otherwise use the textual layout list/profile from `work/brief.md` and `template_profile.json`. The current implementation is explicitly a **structural wireframe, not an Office render or template visual preview**. Read each candidate's global index, `M<n>:name`, master identity, and placeholder type/rectangle; the wireframe scales the actual inspect-profile slide and placeholder EMU geometry and uses profiled theme colours. It does not show template artwork or prove visual quality. If the brief says `gallery unavailable`, read the reason in `work/layout-gallery.json` and use the existing textual layout list/profile; never claim to have viewed an image that was not produced.
 
 `inspect` also writes:
 
@@ -58,7 +60,7 @@ Generated plans and result files are excluded from scientific evidence. A number
 
 ## 2. Read and plan
 
-Read `work/reading_pack.md`, then the relevant method, results, caption, and limitation pages in `work/paper.txt`. View the layout gallery before planning if available; otherwise use the textual profile and its recorded degradation reason. For edit/adapt, also inspect the starting-deck slide list and keep every slide unless removal is authorized.
+Read `work/reading_pack.md`, then the relevant method, results, caption, and limitation pages in `work/paper.txt`. If image inspection is available, view the layout gallery before planning; otherwise use the textual profile and its recorded degradation reason. For edit/adapt, also inspect the starting-deck slide list and keep every slide unless removal is authorized.
 
 Before allocating pages, determine:
 
@@ -136,9 +138,10 @@ PDF-spaced digits are also only suggestions and stay explicitly unmatched; parsi
 - `metrics`: exact source-backed cover values; they become native cover meta lines.
 - `table`: a `DATA-…`/structured `TAB-…` ID, `{"id":"DATA-…","caption":"Table 1 | …","source":"results.csv"}`, or inline `headers`/`rows` with `source`; every form renders as an editable native table. Full rows are the default—there is no implicit seven-row cutoff. Use explicit `row_indices: [1, 3]` for selected 1-based source data rows, or `max_rows: N` for an intentional first-N excerpt.
 - `figure`: one registered ID or an object with `id`, `caption`, `source`, and `placement`.
+- The builder uses each content page's `source_anchor` as a visible source footer when the plan does not supply global footer text; keep `source_anchor` concise and accurate.
 - `figures`: two or more registered figures, each with its own caption and source. The builder uses independent aspect-fitted cells in a native grid.
 - `callout`: one concise source-backed comparison or boundary.
-- `notes`: the actual talk track, including what to point at and the transition. Evidence quotations belong in `claim_source_map.json`, not newly generated spoken notes.
+- `notes`: the actual talk track, including what to point at and the transition. Evidence quotations belong in `claim_source_map.json`, not newly generated spoken notes. A string is accepted; a structured object is also accepted with `transition`, `emphasis`, `backup`, and `limits` fields, which are joined in that order for PPTX notes, `speaker-notes.md`, and `result.json`.
 
 For a two-figure comparison:
 
@@ -189,7 +192,7 @@ Write only requested changes. Unmentioned slides remain in their original order 
 
 ## 5. Build, look, then review (three stages)
 
-The delivery loop is **inspect → build → look at montage/write visual review → review**. `build` still performs plan conversion, PPTX construction, PDF/PNG rendering, and mechanical final checks. It also saves JSON-serializable `work/delivery_state.json`, so the later review never needs an in-memory deck object.
+The delivery loop is **inspect → build → optional visual review**. `build` performs plan conversion, PPTX construction, PDF/PNG rendering, and mechanical final checks. It also saves JSON-serializable `work/delivery_state.json`, so a later review never needs an in-memory deck object.
 
 ```bash
 python3 /skills/weekly-skill/scripts/ppt.py build
@@ -202,13 +205,13 @@ The command writes to `/app/output`:
 - `result.json`, `claim_source_map.json`, `plan.json`;
 - `template_map.json`, `change_records.json`, `time_record.json`, and version records.
 
-A repeated `build` is a safe **no-op/re-finalize** when the raw plan, code, template/starting-deck bytes, evidence/assets, and artifact-affecting configuration are unchanged and the saved delivery/artifacts are complete. It keeps the existing PPTX/PDF/PNG bytes, versions, diffs, and change rounds; `--label`/`--reason` alone do not force a version. It still reopens the current artifact and reruns final checks, including the newest `work/visual-review.json`: missing review stays pending/partial, while a valid pass can become `ok` if mechanical checks pass. If matching inputs have inconsistent saved state, `DELIVERY_STATE_INCOMPLETE` fails closed rather than reusing an old result. Use `python3 /skills/weekly-skill/scripts/ppt.py build --rebuild` to force a genuine rerender/new version despite an unchanged fingerprint. Unindexed PPTX/plan/diff artifacts under `output/versions/` are rejected, never silently listed or cleaned.
+A repeated `build` is a safe **no-op/re-finalize** when the raw plan, code, template/starting-deck bytes, evidence/assets, and artifact-affecting configuration are unchanged and the saved delivery/artifacts are complete. It keeps the existing PPTX/PDF/PNG bytes, versions, diffs, and change rounds; `--label`/`--reason` alone do not force a version. It still reopens the current artifact and reruns final checks, including the newest `work/visual-review.json`: missing review stays pending metadata while mechanical checks may still make the result `ok`. If matching inputs have inconsistent saved state, `DELIVERY_STATE_INCOMPLETE` fails closed rather than reusing an old result. Use `python3 /skills/weekly-skill/scripts/ppt.py build --rebuild` to force a genuine rerender/new version despite an unchanged fingerprint. Unindexed PPTX/plan/diff artifacts under `output/versions/` are rejected, never silently listed or cleaned.
 
 When a montage exists and no valid current review has been applied, `build` also writes `work/visual-review.template.json`. It contains the **actual** current `pptx_sha256` and `montage_sha256`, the actual `slides` list, per-slide preview paths, and empty fields for `reviewer`, `status`, `reviewed_slides`, and `issues`.
 
-**`status: partial` + `mechanical_status: ok` + `VISUAL_REVIEW_PENDING` is the normal intermediate state after a mechanically clean build. Do not rerun build merely to chase `ok`, and never write a fake pass.** Mechanical failures remain `partial` with `MECHANICAL_CHECKS_FAILED` and the failed check IDs, independently of visual state.
+**Root `status` is determined by mechanical/export checks, not by whether image inspection was possible.** A clean build with `VISUAL_REVIEW_PENDING` is `ok` for mechanical delivery and explicitly states that no visual pass is claimed. Mechanical failures remain `partial` with `MECHANICAL_CHECKS_FAILED` and the failed check IDs. Never write a fake pass to remove the pending metadata.
 
-Actually open `preview/montage.png`. Check every actual page for clipping, empty pages, tiny figures, cropped axes/legends, missing captions, table readability, text wrapping, and overlap; open full-size slide PNGs where the montage is insufficient. Also inspect `result.json` and `template_map.json`. Then copy the template to `work/visual-review.json` and fill it from the inspection:
+If image inspection is available, open `preview/montage.png`. Check every actual page for clipping, empty pages, tiny figures, cropped axes/legends, missing captions, table readability, text wrapping, and overlap; open full-size slide PNGs where the montage is insufficient. Also inspect `result.json` and `template_map.json`. Then copy the template to `work/visual-review.json` and fill it from the inspection:
 
 ```json
 {
@@ -227,9 +230,9 @@ Actually open `preview/montage.png`. Check every actual page for clipping, empty
 ```
 
 - `pass` is valid only with every actual page in `reviewed_slides`, both current hashes, a non-empty reviewer, and no unresolved `error` issue. Warnings may be disclosed without blocking.
-- `issues` records observed problems. Any unresolved `error` keeps root `status: partial` with `VISUAL_REVIEW_ISSUES_ERROR`; incomplete non-error review also stays partial.
-- If image inspection is impossible, use `status: "unavailable"`, `reviewed_slides: []`, `issues: []`, a real reviewer/attester, and a non-empty `reason`. This produces `VISUAL_REVIEW_UNAVAILABLE` and root `partial`; it is not a pass.
-- Stale hashes, missing reviewer, malformed records, and a pass that omits pages or hides an unresolved error are rejected as `VISUAL_REVIEW_INVALID` and cannot make the result `ok`.
+- `issues` records observed problems. Any unresolved `error` records `VISUAL_REVIEW_ISSUES_ERROR` and keeps root `partial`; a non-error or resolved observation is disclosed without blocking.
+- If image inspection is impossible, use `status: "unavailable"`, `reviewed_slides: []`, `issues: []`, a real reviewer/attester, and a non-empty `reason`. This produces `VISUAL_REVIEW_UNAVAILABLE` as honest metadata; it is not a pass and does not by itself downgrade mechanical delivery.
+- Stale hashes, missing reviewer, malformed records, and a pass that omits pages or hides an unresolved error are rejected as `VISUAL_REVIEW_INVALID`; no visual pass is claimed and mechanical delivery remains separately judged.
 
 Finally run the lightweight third command:
 
@@ -238,14 +241,17 @@ python3 /skills/weekly-skill/scripts/ppt.py review
 # or: python3 /skills/weekly-skill/scripts/ppt.py review --review /path/to/visual-review.json
 ```
 
-`review` reads `work/delivery_state.json`, the saved validation/render reports, and the review record; it reruns necessary final checks against current artifact bytes and regenerates `result.json`. It **does not rebuild or rewrite the PPTX, rerender PDF/PNGs, or add a version/change round**. Root `status`, `mechanical_status`, and `visual_review` are recomputed by this command—hand-editing `result.json` is neither a review nor a way to pass. Invalid/missing records return a non-zero review exit code; a valid `issues`/`unavailable` record is accepted but honestly remains partial. If artifacts need changes, edit `deck.json` and run a new `build`, then inspect and review the new hashes.
+`review` reads `work/delivery_state.json`, the saved validation/render reports, and the review record; it reruns necessary final checks against current artifact bytes and regenerates `result.json`. It **does not rebuild or rewrite the PPTX, rerender PDF/PNGs, or add a version/change round**. Root `status`, `mechanical_status`, and `visual_review` are recomputed by this command—hand-editing `result.json` is neither a review nor a way to pass. Missing/invalid records are accepted as non-blocking metadata with a clear reason; an explicit unresolved visual error keeps root `partial`. If artifacts need changes, edit `deck.json` and run a new `build`, then inspect and review the new hashes.
+
+Build also exports deterministic review sidecars under `/app/output`: `evidence-map.json` and `evidence-map.md` (page/claim locators and extracts), `speaker-notes.md`, `verification.json` (actual PPTX/PDF and mechanical checks), and `template-verification.json` (template inheritance and readback bindings). They are derived from the final artifacts and do not replace `result.json` or the visual review.
 
 ## 6. Honest degradation
 
 - Missing LibreOffice: keep the editable PPTX and report missing PDF/previews as partial. Without a montage, do not claim visual approval.
-- No image-capable reviewer: after a montage exists, submit a hash-bound `unavailable` record with a reason through `ppt.py review`; root stays partial and no visual pass is implied.
+- No image-capable reviewer: after a montage exists, submit a hash-bound `unavailable` record with a reason through `ppt.py review`; no visual pass is implied and mechanical delivery remains separately reported.
 - Scanned/encrypted PDF or unavailable figure extraction: use only supplied evidence, state the gap, and do not invent or redraw content.
 - Missing planned figure/table, native `chart` input (`CHART_UNSUPPORTED`), final table-cell/caption mismatch or undeclared truncation, unsupported number, broken placeholder inheritance, visible zero-sized content, edit-scope loss, or export/text-fidelity failure: correct the plan/artifact or deliver partial with the reported reason. Mechanical failure and `VISUAL_REVIEW_PENDING` are different states; never use a fabricated visual pass for either.
+- The build records byte hashes for template-owned masters/layouts/theme/notesMaster and fails `template_inheritance` if any reference part is missing or changed; new notesMaster/theme parts created for output are allowed and listed separately.
 - Missing template: the fallback is explicit and recorded; it is not represented as inheritance from a supplied template.
 - Near the time limit: preserve the PPTX and honest result rather than starting another broad rewrite.
 

@@ -293,8 +293,21 @@ def claim_visible(slide: dict[str, Any], plan: dict[str, Any]) -> bool:
 
 
 def notes_talk(notes: Any) -> str:
-    """Talk track of speaker notes: everything before the '—— 证据与定位 ——' evidence block."""
-    text = norm_text(notes or "")
+    """Talk track of speaker notes: everything before the '—— 证据与定位 ——' evidence block.
+
+    A structured notes object may provide transition / emphasis / backup / limits fields;
+    those are joined in presentation order so the same talk track is used by the PPTX,
+    speaker-notes.md and result.json.
+    """
+    if isinstance(notes, dict):
+        parts = []
+        for key in ("transition", "emphasis", "backup", "limits", "note", "text"):
+            value = notes.get(key)
+            if value is not None and str(value).strip():
+                parts.append(str(value).strip())
+        text = " ".join(parts)
+    else:
+        text = norm_text(notes or "")
     for marker in ("—— 证据与定位 ——", "-- 证据与定位 --"):
         if marker in text:
             text = text.split(marker)[0]
