@@ -2,7 +2,7 @@
 
 A text-only Skill for `ppt-710fbc72`「学术 PPT 模板与格式适配」. It builds, edits, or adapts an editable academic presentation from `/input` while preserving the supplied template and maintaining page-level scientific provenance.
 
-Current finalized candidate: **2.3.0 (2026-12-30)**. Primary use is template-constrained migration/adaptation of an existing academic deck on a real master/layout-based template; paper-to-slides build and targeted edit share the same plan and audit path. It keeps the required baseline `sources`, compact evaluator-facing `result.json` (IDs plus locator lookup and per-claim best-excerpt proofs; full mapping remains in `claim_source_map.json`), deterministic review sidecars, structured talk-track support, visible per-page source footers, and byte-level checks for template-owned master/layout/theme parts. 2.3.0 adds an advisory plan preflight, a layout policy asset with a contrast guard, a batch geometry/typography/contrast audit, a per-page gold standard with a ghost deck, a per-slide template rule map, six-element coverage, a three-class uncertainty taxonomy, and contract-field resolution with null reasons — all warn-level and none of them able to change root status. Root status follows mechanical/export checks; visual review is separate disclosed metadata. Validation evidence is synthetic/local only, not an official Harness score.
+Current candidate: **2.5.0 (2026-12-30, local only — not published and not submitted)**. The published and submitted version is **2.3.0** (public commit `c5db742…`, Attempt 198606). Primary use is template-constrained migration/adaptation of an existing academic deck on a real master/layout-based template; paper-to-slides build and targeted edit share the same plan and audit path. It keeps the required baseline `sources`, compact evaluator-facing `result.json` (IDs plus locator lookup and per-claim best-excerpt proofs; full mapping remains in `claim_source_map.json`), deterministic review sidecars, structured talk-track support, visible per-page source footers, and byte-level checks for template-owned master/layout/theme parts. 2.3.0 added an advisory plan preflight, a layout policy asset with a contrast guard, a batch geometry/typography/contrast audit, a per-page gold standard with a ghost deck, a per-slide template rule map, six-element coverage, a three-class uncertainty taxonomy, and contract-field resolution with null reasons. 2.4.0 added an early print-only preflight inside `build`, a locked-slide preflight check, starting-deck native chart preservation reporting, and a `template_relation` hint. **2.5.0 reshapes the instruction surface into a protocol** (`SKILL.md` 27,506 → 13,925 B: hard rules, numbered workflow, content rules, a validation table keyed by real check ids, failure modes, budget), adds a machine-readable `assets/deck.schema.json` plus an `inspect`-generated `work/deck.template.json` scaffold, renders every source PDF page to `work/source_pages/` with a contact sheet so the model can read the pages it quotes and crops, writes explicit no-AutoFit text bodies with a `no_autofit` check, and runs an independent second export (`independent_rerender`, `output/independent_audit.json`) that compares delivered PDF text and preview pixels. Advisory findings are no longer duplicated into `exceptions`. Root status follows mechanical/export checks; visual review is separate disclosed metadata. Validation evidence is synthetic/local only, not an official Harness score.
 
 The model reads the paper and writes one `work/deck.json`; deterministic Python handles source indexing, template/master/layout inheritance, native placeholders, figure/table layout, evidence mapping, numeric audit, PDF rendering, and final compliance.
 
@@ -22,12 +22,14 @@ Run from `/app`:
 ```bash
 python3 /skills/weekly-skill/scripts/ppt.py inspect
 # Read work/reading_pack.md and the relevant pages in work/paper.txt.
+# Open work/source_pages/contact-sheet.png, then the pages you quote or crop.
 # If image inspection is available, view work/layout-gallery.png; else use the textual profile.
 # It is a structural wireframe, NOT an Office render/template visual preview.
-# Write work/deck.json using SKILL.md and references/deck-schema.md.
+# Copy work/deck.template.json to work/deck.json and replace every _todo.
+# Field contract: references/deck-schema.md; machine-readable: assets/deck.schema.json.
 python3 /skills/weekly-skill/scripts/ppt.py preflight   # advisory, sub-second, always exits 0
 python3 /skills/weekly-skill/scripts/ppt.py build
-# Optional: open output/preview/montage.png, fill work/visual-review.json, then run review.
+# Open output/preview/montage.png (and full-size slide PNGs), fill work/visual-review.json, then run review.
 python3 /skills/weekly-skill/scripts/ppt.py review
 ```
 
@@ -79,7 +81,10 @@ Unmentioned edit/adapt slides remain in source order by default. Explicitly remo
 - Numeric audit over visible text and table cells; unsupported numbers fail instead of receiving automatic exemptions.
 - PDF/PNG rendering, text-fidelity and clipping checks, visible zero-geometry detection, edit/adapt preservation checks, and versioned change records.
 - Result-first degradation: a contract-shaped result exists from `inspect`, and unresolved hard requirements produce `status: partial` with reasons.
-- Advisory plan preflight (`ppt.py preflight`): slide count, titles, talk tracks, per-slide and per-numeric-field locators, registered figure/table IDs, mixed-exhibit pages, layout selectors, and complete `applied` workorder records — checked in under a second, never blocking.
+- Advisory plan preflight (`ppt.py preflight`): slide count, titles, talk tracks, per-slide and per-numeric-field locators, registered figure/table IDs, mixed-exhibit pages, layout selectors, locked slides, and complete `applied` workorder records — checked in under a second, never blocking. `build` also runs it print-only before plan conversion, so a plan defect is visible in the same turn without writing anything to the work tree.
+- `compliance_checks` is the contract ledger; the audit measurements (`batch_consistency`, `font_size_floor`, `contrast_policy`, `figure_geometry`, `native_chart_inventory`, `native_chart_preservation`, `action_titles`, `language_matches_task`) live in `advisory_findings` with the same per-check shape. None of them is a gate, none can emit `fail`, and none changes root or mechanical status.
+- Starting-deck native chart preservation: chart objects in the source deck are counted and compared with the delivered deck; a dropped chart is disclosed as a warn-level check plus a `NATIVE_CHART_DROPPED` exception with a concrete mitigation.
+- `template_relation` hint (`no_starting_deck` / `same_file` / `same_design` / `different_design`, `hint_only: true`) makes the migration-versus-in-place decision auditable without overriding routing.
 - Layout policy (`assets/layout-policy.json`) with an explicit precedence rule (`max(template base, policy floor)`), plus a contrast guard that darkens or lightens a text colour only to reach 4.5:1 (3.0:1 for large text) and never changes geometry.
 - Batch audit over the final PPTX: title/footer/page-number rectangle uniformity, slide size, placeholder residue, image aspect and minimum short side, font ladder and floors, declared versus PDF-embedded fonts (including East-Asian substitution), and every measured contrast pair — written to `geometry-report.json`.
 - Per-page gold standard (`page-gold.json`) with rule, threshold, locator, acceptable range, measured actual and status per page, plus `ghost_deck.md` for the title-only narrative test.
@@ -132,8 +137,10 @@ SKILL.md
 scripts/ppt.py
 scripts/sslib/                 core, intake, layout_gallery, evidence, plan, deck,
                                render, static_qa, pairing, versioning, visual_review, finalize,
-                               policy, preflight, batch_audit, gold, contract_map, result_enrich
+                               policy, preflight, batch_audit, gold, contract_map, result_enrich,
+                               source_pages, scaffold, independent_audit
 assets/layout-policy.json      effective font/contrast/geometry thresholds (layout-policy/v1)
+assets/deck.schema.json        machine-readable deck.json contract (JSON Schema 2020-12)
 references/deck-schema.md
 references/story-and-layout.md
 references/failure-playbook.md
@@ -142,6 +149,8 @@ examples/                     marked schematic JSON examples
 README.md  SUBMISSION.md  CHANGELOG.md  LICENSES.md
 manifest.json  GITHUB_URL.txt
 ```
+
+`inspect` additionally writes `work/source_pages/` (per-page PNGs plus a contact sheet), `work/source_pages.json`, and `work/deck.template.json`; `build` writes `output/independent_audit.json` for the second-export comparison.
 
 ## Validate the package
 

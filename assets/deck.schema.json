@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/weekly-skill/deck.schema.json",
+  "title": "deck.json — content model for the template-native academic deck skill",
+  "description": "Machine-readable contract for work/deck.json. The prose reference is references/deck-schema.md and the executable check is `ppt.py preflight`. Aliases are accepted by the converter: key/claim/key_message, bullets/points, notes/speaker_notes, figure/fig/image. Unknown properties are ignored, never a rendering API.",
+  "type": "object",
+  "required": ["slides"],
+  "additionalProperties": true,
+  "properties": {
+    "slides": {
+      "type": "array",
+      "description": "Slides in delivery order. In edit/adapt, unmentioned source slides are retained unless drop_unreferenced is authorized.",
+      "items": {"$ref": "#/$defs/slide"}
+    },
+    "mode": {"enum": ["build", "edit", "adapt"], "description": "Defaults to the workorder mode."},
+    "language": {"enum": ["zh", "en"], "description": "Defaults to the workorder language."},
+    "story": {
+      "type": "object",
+      "description": "Optional narrative contract.",
+      "properties": {
+        "question": {"type": "string"},
+        "main_claim": {"type": "string"},
+        "key_evidence": {"type": "array", "items": {"type": "string"}},
+        "boundary": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "title": {"type": "string"},
+    "subtitle": {"type": "string"},
+    "meta": {"type": "array", "items": {"type": "string"}},
+    "drop_unreferenced": {
+      "type": "boolean",
+      "description": "Remove source slides not listed in edit/adapt. Default false; use only when the workorder authorizes it."
+    },
+    "instructions": {
+      "type": "object",
+      "description": "Explicit model assessment per workorder instruction, keyed by its number in brief.md. A record without status stays mapped and fails coverage for a required instruction.",
+      "additionalProperties": {"$ref": "#/$defs/instructionAssessment"}
+    },
+    "time_budget_sec": {"type": "integer", "minimum": 0},
+    "uncertainty": {"type": "array", "items": {"type": "string"}}
+  },
+  "$defs": {
+    "sourcedText": {
+      "description": "A bullet, step, takeaway or callout: a string, or an object carrying its own locator.",
+      "anyOf": [
+        {"type": "string"},
+        {
+          "type": "object",
+          "required": ["text"],
+          "properties": {
+            "text": {"type": "string"},
+            "source": {"type": "string"},
+            "label": {"type": "string"},
+            "level": {"type": "integer", "minimum": 0, "maximum": 2}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "figureRef": {
+      "description": "Registered figure id, or an object with id/caption/source/placement.",
+      "anyOf": [
+        {"type": "string"},
+        {
+          "type": "object",
+          "required": ["id"],
+          "properties": {
+            "id": {"type": "string", "description": "Id from work/figure_index.json."},
+            "caption": {"type": "string"},
+            "source": {"type": "string"},
+            "placement": {"enum": ["right", "left", "top", "bottom", "full", "auto"]},
+            "source_note": {"type": "string"}
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "tableSpec": {
+      "description": "Registered table id, a registered object with caption/source, or an inline native table.",
+      "anyOf": [
+        {"type": "string"},
+        {
+          "type": "object",
+          "properties": {
+            "id": {"type": "string", "description": "DATA-… or structured TAB-… id from work/figure_index.json."},
+            "caption": {"type": "string"},
+            "source": {"type": "string"},
+            "headers": {"type": "array", "items": {"type": "string"}},
+            "rows": {"type": "array", "items": {"type": "array", "items": {"type": ["string", "number", "boolean", "null"]}}},
+            "max_rows": {"type": "integer", "minimum": 1, "description": "Explicit first-N excerpt of source data rows."},
+            "row_indices": {
+              "type": "array",
+              "items": {"type": "integer", "minimum": 1},
+              "description": "Explicit 1-based source data rows, excluding the registered header. Never combine with max_rows."
+            }
+          },
+          "additionalProperties": true
+        }
+      ]
+    },
+    "editSpec": {
+      "type": "object",
+      "properties": {
+        "slide": {"type": "integer", "minimum": 1, "description": "1-based source slide number."},
+        "source_slide": {"type": "integer", "minimum": 1},
+        "action": {"enum": ["keep", "update", "new", "remove"]},
+        "after": {"type": "integer", "minimum": 0, "description": "Insert a new slide after this source slide."},
+        "reason": {"type": "string"},
+        "ops": {"type": "array", "items": {"$ref": "#/$defs/editOp"}}
+      },
+      "additionalProperties": true
+    },
+    "editOp": {
+      "type": "object",
+      "required": ["op"],
+      "properties": {
+        "op": {
+          "enum": [
+            "set_title",
+            "replace_text",
+            "set_bullets",
+            "set_callout",
+            "set_notes",
+            "delete_shape",
+            "replace_picture"
+          ]
+        },
+        "text": {"type": "string"},
+        "find": {"type": "string"},
+        "replace": {"type": "string"},
+        "name": {"type": "string"},
+        "bullets": {"type": "array", "items": {"$ref": "#/$defs/sourcedText"}},
+        "figure": {"type": "string"},
+        "caption": {"type": "string"},
+        "source_note": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "instructionAssessment": {
+      "type": "object",
+      "properties": {
+        "status": {"enum": ["mapped", "applied", "partial", "not_applicable"]},
+        "slides": {"type": "array", "items": {"type": "integer", "minimum": 1}},
+        "how": {"type": "string"},
+        "note": {"type": "string"}
+      },
+      "additionalProperties": true
+    },
+    "slide": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "role": {
+          "enum": [
+            "cover",
+            "agenda",
+            "section",
+            "background",
+            "gap",
+            "question",
+            "objective",
+            "method",
+            "result",
+            "figure",
+            "table",
+            "comparison",
+            "discussion",
+            "limitation",
+            "conclusion",
+            "closing",
+            "references",
+            "content"
+          ]
+        },
+        "layout": {
+          "description": "\"auto\", the inspect global numeric index, an exact layout name, or the master-qualified M<n>:name selector.",
+          "anyOf": [{"type": "string"}, {"type": "integer", "minimum": 0}]
+        },
+        "title": {"type": "string", "description": "Claim-style takeaway; required for new slides."},
+        "subtitle": {"type": "string"},
+        "meta": {"type": "array", "items": {"type": "string"}},
+        "key": {"type": "string", "description": "One-sentence claim band under the title."},
+        "support_quote": {"type": "string", "description": "Verbatim source sentence narrowing the key claim."},
+        "key_source": {"type": "string"},
+        "bullets": {"type": "array", "items": {"$ref": "#/$defs/sourcedText"}},
+        "steps": {"type": "array", "items": {"$ref": "#/$defs/sourcedText"}},
+        "takeaways": {"type": "array", "items": {"$ref": "#/$defs/sourcedText"}},
+        "cards": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["title", "text"],
+            "properties": {
+              "title": {"type": "string"},
+              "text": {"type": "string"},
+              "source": {"type": "string"}
+            },
+            "additionalProperties": true
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["value", "label"],
+            "properties": {
+              "value": {"type": "string"},
+              "label": {"type": "string"},
+              "source": {"type": "string"}
+            },
+            "additionalProperties": true
+          }
+        },
+        "chart": {
+          "description": "Unsupported native PowerPoint chart payload. Any non-null value produces CHART_UNSUPPORTED and a non-OK delivery; use figure or table instead.",
+          "type": ["object", "array", "string", "number", "boolean"]
+        },
+        "figure": {"$ref": "#/$defs/figureRef"},
+        "figures": {"type": "array", "items": {"$ref": "#/$defs/figureRef"}},
+        "caption": {"type": "string"},
+        "placement": {"enum": ["right", "left", "top", "bottom", "full", "auto"]},
+        "table": {"$ref": "#/$defs/tableSpec"},
+        "callout": {"$ref": "#/$defs/sourcedText"},
+        "notes": {"type": "string", "description": "Talk track: what to say, where to look, and the transition."},
+        "time": {"type": "integer", "minimum": 0, "description": "Planned seconds on this slide."},
+        "source": {
+          "description": "Human-readable evidence locator(s), e.g. \"p.4\", \"Fig. 2\", \"§3.2\", \"results.csv\", or a verbatim quote of at least 14 characters.",
+          "anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}}]
+        },
+        "instruction": {
+          "anyOf": [
+            {"type": "integer", "minimum": 1},
+            {"type": "array", "items": {"type": "integer", "minimum": 1}}
+          ],
+          "description": "Mechanical candidate mapping to workorder instruction numbers; it never proves completion."
+        },
+        "edit": {"$ref": "#/$defs/editSpec"},
+        "uncertainty": {"type": "array", "items": {"type": "string"}}
+      },
+      "allOf": [
+        {
+          "if": {"required": ["figures"]},
+          "then": {"not": {"required": ["table"]}},
+          "description": "Never combine a multi-figure grid and a native table on one slide."
+        }
+      ]
+    }
+  }
+}

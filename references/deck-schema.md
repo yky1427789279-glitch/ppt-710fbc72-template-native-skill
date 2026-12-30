@@ -2,6 +2,8 @@
 
 `build` converts this JSON into the presentation. Unknown fields are not a rendering API. Common aliases are accepted: `key`/`claim`/`key_message`, `bullets`/`points`, `notes`/`speaker_notes`, and `figure`/`fig`/`image`.
 
+The machine-readable contract is `assets/deck.schema.json` (JSON Schema 2020-12); this file remains the prose reference. `inspect` also writes `work/deck.template.json`, a scaffold with the mechanically known page count, role suggestions, workorder instruction markers, locked-page markers and figure/table candidates. Copy it to `work/deck.json` and replace every `_todo`; keys starting with `_` are ignored by the converter, so a leftover hint can never change the rendered deck.
+
 ## Top level
 
 | Field | Type | Meaning |

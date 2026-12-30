@@ -82,6 +82,22 @@ except Exception:  # pragma: no cover
 
 _WORD_RE = re.compile(r"[A-Za-z][A-Za-z0-9._%-]+|[\u4e00-\u9fff]|\d+(?:\.\d+)?%?")
 _CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+# Quality advisories are reported in `result["advisory_findings"]`, not in the compliance ledger.
+# They are measurements (geometry, typography, contrast, per-page gold standard, chart disclosures),
+# never gates: none of them is in `hard_ids`, none can emit `fail`, and none changes root or
+# mechanical status. Keeping them out of `compliance_checks` separates "does this delivery satisfy
+# the contract" from "what did the audit measure", which is what a reader of the ledger expects.
+ADVISORY_CHECK_IDS = frozenset({
+    "batch_consistency",
+    "font_size_floor",
+    "contrast_policy",
+    "figure_geometry",
+    "native_chart_inventory",
+    "native_chart_preservation",
+    "action_titles",
+    "language_matches_task",
+})
 # Sub/superscripts, arrows, math operators and variation selectors are re-encoded in PDF text
 # extraction; units containing them are reported separately instead of counted as fidelity misses.
 _EXOTIC_TEXT_RE = re.compile(r"[\u2070-\u209f\u2190-\u21ff\u2200-\u22ff\u2a00-\u2aff\ufe0f]")
@@ -1697,6 +1713,72 @@ def run_finalize(
     else:
         checks.append(_check("static_package_qa", "Static PPTX QA", "skipped", detail="static QA module unavailable or PPTX missing"))
 
+    # ---- 10b. AutoFit policy ----------------------------------------------
+    autofit = None
+    if static_qa is not None and pptx_path.is_file() and hasattr(static_qa, "autofit_inventory"):
+        try:
+            autofit = static_qa.autofit_inventory(pptx_path)
+        except Exception:
+            autofit = None
+    if autofit is not None:
+        slide_hits = int(autofit.get("slide_total") or 0)
+        template_hits = int(autofit.get("template_total") or 0)
+        checks.append(
+            _check(
+                "no_autofit",
+                "Authored slide text never relies on PowerPoint AutoFit",
+                "warn" if slide_hits else "pass",
+                actual={
+                    "slide_parts": autofit.get("slide_parts") or {},
+                    "template_owned": template_hits,
+                    "notes": int(autofit.get("notes_total") or 0),
+                },
+                detail=(
+                    f"no normAutofit/spAutoFit in slide parts; template-owned parts keep {template_hits} (byte-identical)"
+                    if not slide_hits
+                    else f"{slide_hits} AutoFit element(s) remain in slide parts {sorted(autofit.get('slide_parts') or {})[:4]}; authored text must carry explicit sizes"
+                ),
+            )
+        )
+    else:
+        checks.append(_check("no_autofit", "Authored slide text never relies on PowerPoint AutoFit", "skipped", detail="PPTX unavailable or inventory unavailable"))
+
+    # ---- 10c. independent re-render audit ---------------------------------
+    audit_path = out / "independent_audit.json"
+    audit = read_json(audit_path, default=None) if audit_path.is_file() else None
+    if isinstance(audit, dict) and audit.get("schema") == "independent-audit/v1":
+        current_sha = sha256_file(pptx_path) if pptx_path.is_file() else None
+        audited_sha = (audit.get("first") or {}).get("pptx_sha256")
+        if current_sha and audited_sha and current_sha != audited_sha:
+            checks.append(
+                _check(
+                    "independent_rerender",
+                    "An independent re-render of the delivered PPTX reproduces the delivered PDF and previews",
+                    "skipped",
+                    detail="the saved audit belongs to an earlier PPTX; rebuild to refresh it",
+                )
+            )
+        else:
+            audit_status = str(audit.get("status"))
+            checks.append(
+                _check(
+                    "independent_rerender",
+                    "An independent re-render of the delivered PPTX reproduces the delivered PDF and previews",
+                    audit_status if audit_status in {"pass", "warn"} else "skipped",
+                    actual=audit.get("summary") or None,
+                    detail=str(audit.get("summary_note") or audit.get("reason") or ""),
+                )
+            )
+    else:
+        checks.append(
+            _check(
+                "independent_rerender",
+                "An independent re-render of the delivered PPTX reproduces the delivered PDF and previews",
+                "skipped",
+                detail="no independent re-render audit was recorded for this build",
+            )
+        )
+
     # ---- 11. export / render checks ---------------------------------------
     export = (render_report or {}).get("export") or {}
     pdf_info = (render_report or {}).get("pdf") or {}
@@ -2079,6 +2161,56 @@ def run_finalize(
             )
         )
 
+    starting_chart_count: int | None = None
+    try:
+        starting_info = (brief.get("starting_deck") or {}) if isinstance(brief, dict) else {}
+        starting_path = starting_info.get("path")
+        if starting_path:
+            candidate = Path(str(starting_path))
+            if not candidate.is_file() and brief.get("input_dir"):
+                candidate = Path(str(brief.get("input_dir"))) / str(starting_path)
+            if candidate.is_file() and Presentation is not None:
+                source_prs = Presentation(str(candidate))
+                starting_chart_count = sum(
+                    1
+                    for source_slide in source_prs.slides
+                    for source_shape in source_slide.shapes
+                    if getattr(source_shape, "has_chart", False)
+                )
+    except Exception:
+        starting_chart_count = None
+    chart_dropped = (starting_chart_count - chart_total) if isinstance(starting_chart_count, int) else 0
+    if isinstance(starting_chart_count, int) and chart_dropped > 0:
+        checks.append(
+            _check(
+                "native_chart_preservation",
+                "Native chart objects from the starting deck survive the delivery",
+                "warn",
+                actual={"starting_deck_charts": starting_chart_count, "delivered_charts": chart_total},
+                detail=f"{chart_dropped} starting-deck chart object(s) are missing from the delivered deck",
+            )
+        )
+        exceptions.append(
+            exception(
+                "NATIVE_CHART_DROPPED",
+                f"{chart_dropped} native chart object(s) present in the starting deck are not in the delivered deck.",
+                severity="warning",
+                effect="chart content from the starting deck is missing or was replaced; chart data is not audited.",
+                mitigation="Keep the source slide untouched (`edit.action: keep`), or place a real source-page crop with an explicit 'native chart not editable' caption.",
+                where="finalize",
+            )
+        )
+    elif isinstance(starting_chart_count, int) and starting_chart_count:
+        checks.append(
+            _check(
+                "native_chart_preservation",
+                "Native chart objects from the starting deck survive the delivery",
+                "pass",
+                actual={"starting_deck_charts": starting_chart_count, "delivered_charts": chart_total},
+                detail="every starting-deck chart object is still present",
+            )
+        )
+
     page_gold_entries: list[dict[str, Any]] = []
     page_gold_path: str | None = None
     ghost_deck_path: str | None = None
@@ -2166,11 +2298,13 @@ def run_finalize(
     for c in fails:
         exceptions.append(exception("CHECK_FAILED:" + c["id"], c.get("detail", "")[:400] or c["title"], severity="error", effect="Delivery is marked partial until resolved.", mitigation="Fix the underlying issue and rerun build/export/finalize.", where="compliance"))
     for c in warns:
+        # Advisory findings are already disclosed in `advisory_findings`; duplicating them as
+        # exceptions would double-report a measurement that never gates delivery.
+        if c["id"] in ADVISORY_CHECK_IDS:
+            continue
         if c["id"] in {
             "render_fonts", "footer_and_page_numbers", "render_text_fidelity", "render_overflow_clipping",
             "narrative_roles", "story_contract", "workorder_coverage", "time_budget",
-            "batch_consistency", "font_size_floor", "contrast_policy", "figure_geometry",
-            "action_titles", "language_matches_task", "native_chart_inventory",
         }:
             exceptions.append(exception("CHECK_WARN:" + c["id"], c.get("detail", "")[:400] or c["title"], severity="warning", effect="Review before delivery.", mitigation="Adjust the plan/template or disclose in notes.", where="compliance"))
     exceptions = dedupe_exceptions(exceptions)
@@ -2567,16 +2701,23 @@ def run_finalize(
         if str(f).strip() and str(f) not in contract_fields_all:
             contract_fields_all.append(str(f))
     if enrich_lib is not None:
+        # slides[] keeps the compact 2.2.0 shape: the per-page gold standard and the per-slide
+        # template rule map live in their own files, because inlining them tripled result.json.
         try:
-            result["slides"] = enrich_lib.extend_slides(result.get("slides"), content_map, page_gold=page_gold_entries)
-        except Exception:
-            pass
-        try:
-            result["template_rule_map"] = enrich_lib.build_template_rule_map(
+            rule_map = enrich_lib.build_template_rule_map(
                 template_map, template_profile, content_map, batch_audit=batch_audit_result
             )
+            # The per-slide rule map is largely redundant with template_map.json, which already
+            # records layout/master, placeholders, planned bindings, fallbacks, autofit and
+            # warnings. Only a compact summary is kept in result.json; no extra file is written.
+            result["template_rule_map"] = {
+                "path": str(out / "template_map.json"),
+                "slides": len(rule_map),
+                "layouts": sorted({str((item.get("target_layout") or {}).get("name") or "") for item in rule_map if isinstance(item, dict)} - {""}),
+                "note": "per-slide template offer and applied bindings/fallbacks/autofit live in template_map.json; template_profile.json in work/ records the offered theme and placeholder geometry",
+            }
         except Exception:
-            result["template_rule_map"] = []
+            result["template_rule_map"] = {"path": str(out / "template_map.json"), "slides": 0, "note": "template rule summary could not be produced"}
         try:
             result["font_color_layout_mapping"] = enrich_lib.build_font_color_layout_mapping(
                 template_profile,
@@ -2601,9 +2742,104 @@ def run_finalize(
             )
         except Exception:
             pass
-    result["layout_policy"] = policy or {}
     result["layout_policy_version"] = str((policy or {}).get("version") or "unknown")
+    result["layout_policy_path"] = str((policy or {}).get("asset_path") or "") or None
     result["native_chart_inventory"] = chart_inventory
+    result["native_chart_preservation"] = {
+        "starting_deck_charts": starting_chart_count,
+        "delivered_charts": chart_total,
+        "dropped": chart_dropped if isinstance(starting_chart_count, int) else None,
+        "note": "starting-deck chart objects are counted from the source PPTX; chart data is never re-rendered or re-verified",
+    }
+    template_relation: dict[str, Any] | None = None
+    try:
+        tpl_info = (brief.get("template") or {}) if isinstance(brief, dict) else {}
+        sd_info = (brief.get("starting_deck") or {}) if isinstance(brief, dict) else {}
+        tpl_path = tpl_info.get("path")
+        sd_path = sd_info.get("path")
+        tpl_fp = tpl_info.get("fingerprint")
+        sd_fp = sd_info.get("fingerprint")
+        if not sd_path:
+            relation = "no_starting_deck"
+            note = "build mode: only the supplied template governs layout; no starting deck was migrated."
+        elif tpl_path and str(tpl_path) == str(sd_path):
+            relation = "same_file"
+            note = "the template and the starting deck are the same file; the deck is edited in place."
+        elif tpl_fp and sd_fp and str(tpl_fp) == str(sd_fp):
+            relation = "same_design"
+            note = "the starting deck already uses the target template design; only the requested changes are applied."
+        else:
+            relation = "different_design"
+            note = "the starting deck uses a different design; content is migrated onto the target template."
+        template_relation = {
+            "relation": relation,
+            "note": note,
+            "hint_only": True,
+            "template_path": tpl_path,
+            "starting_deck_path": sd_path,
+        }
+    except Exception:
+        template_relation = None
+    result["template_relation"] = template_relation
+
+    review_queue: list[dict[str, Any]] = []
+    try:
+        for check in checks:
+            status = str(check.get("status") or "")
+            if status not in {"warn", "fail"}:
+                continue
+            review_queue.append({
+                "priority": "high" if status == "fail" else "medium",
+                "source": f"compliance:{check.get('id')}",
+                "what": str(check.get("title") or check.get("id") or "")[:200],
+                "detail": str(check.get("detail") or "")[:300],
+            })
+        not_measured: dict[Any, list[str]] = {}
+        for entry in page_gold_entries:
+            for item in entry.get("checks") or []:
+                if str(item.get("status")) != "not_executed":
+                    continue
+                not_measured.setdefault(entry.get("slide"), []).append(str(item.get("rule")))
+        for slide_no, rules in not_measured.items():
+            review_queue.append({
+                "priority": "low",
+                "source": f"page-gold:slide{slide_no}",
+                "what": f"slide {slide_no}: {len(rules)} rule(s) were not measured",
+                "detail": ", ".join(rules)[:300],
+            })
+        seen_exceptions: set[tuple[str, str]] = set()
+        for item in exceptions:
+            if not isinstance(item, dict):
+                continue
+            severity = str(item.get("severity") or "warning")
+            if severity not in {"error", "warning"}:
+                continue
+            key = (str(item.get("code") or ""), str(item.get("where") or ""))
+            if key in seen_exceptions:
+                continue
+            seen_exceptions.add(key)
+            review_queue.append({
+                "priority": "high" if severity == "error" else "medium",
+                "source": f"exception:{item.get('code')}",
+                "what": str(item.get("message") or item.get("code") or "")[:200],
+                "detail": str(item.get("effect") or "")[:300],
+            })
+        for finding in (batch_audit_result or {}).get("findings") or []:
+            if not isinstance(finding, dict) or not finding.get("violation"):
+                continue
+            review_queue.append({
+                "priority": "medium",
+                "source": f"batch-audit:{finding.get('id')}",
+                "what": str(finding.get("message") or finding.get("id") or "")[:200],
+                "detail": f"slide {finding.get('slide')} actual={finding.get('actual')}"[:300],
+            })
+    except Exception:
+        review_queue = []
+    if isinstance(result.get("human_review"), dict):
+        result["human_review"]["review_queue"] = review_queue[:60]
+        result["human_review"]["review_queue_note"] = (
+            "prioritized items a human reviewer should check; every entry names the artifact that produced it"
+        )
     if batch_audit_result is not None:
         result["geometry_consistency"] = batch_audit_result.get("geometry_consistency") or {}
         result["geometry_report"] = {
@@ -2612,12 +2848,36 @@ def run_finalize(
             "batch_consistency": batch_audit_result.get("batch_consistency"),
             "findings": len(batch_audit_result.get("findings") or []),
         }
-        result["font_audit"] = batch_audit_result.get("font_audit") or {}
-        result["contrast_audit"] = batch_audit_result.get("contrast") or {}
+        font_audit = batch_audit_result.get("font_audit") or {}
+        result["font_audit"] = {
+            "theme_declared": font_audit.get("theme_declared") or {},
+            "pdf_embedded": font_audit.get("pdf_embedded") or [],
+            "declared_not_seen": font_audit.get("declared_not_seen") or [],
+            "ea_substitution": font_audit.get("ea_substitution"),
+            "explicit_run_override_count": len(font_audit.get("explicit_run_overrides") or []),
+            "note": font_audit.get("note"),
+        }
+        contrast = batch_audit_result.get("contrast") or {}
+        result["contrast_audit"] = {
+            "min_ratio": contrast.get("min_ratio"),
+            "threshold_body": contrast.get("threshold_body"),
+            "threshold_large": contrast.get("threshold_large"),
+            "pairs_measured": len(contrast.get("pairs") or []),
+            "report": batch_audit_result.get("report_path"),
+        }
     if page_gold_entries:
-        result["page_gold_standard"] = page_gold_entries
-    if page_gold_path:
-        result["page_gold_path"] = page_gold_path
+        gold_counts = {"pass": 0, "warn": 0, "not_executed": 0}
+        for entry in page_gold_entries:
+            for item in entry.get("checks") or []:
+                status = str(item.get("status"))
+                if status in gold_counts:
+                    gold_counts[status] += 1
+        result["page_gold"] = {
+            "path": page_gold_path,
+            "slides": len(page_gold_entries),
+            "checks": gold_counts,
+            "note": "per-page gold standard with rule, threshold, locator, acceptable range and measured actual",
+        }
     if ghost_deck_path:
         result["ghost_deck"] = ghost_deck_path
     if isinstance(preflight_report, dict):
@@ -2654,8 +2914,6 @@ def run_finalize(
                 result[field] = value
             result["null_reasons"] = contract_resolution.get("null_reasons") or {}
             result["contract_field_sources"] = contract_resolution.get("sources") or {}
-            if "output_contract" not in contract_fields_all:
-                result["output_contract"] = contract_resolution.get("mirror") or {}
         except Exception as contract_exc:  # pragma: no cover - defensive
             contract_resolution = None
             exceptions.append(
@@ -2693,20 +2951,44 @@ def run_finalize(
             detail="fields: " + ", ".join(contract_fields) + (f"; missing: {present_only}" if present_only else ""),
         )
     ]
-    fails_final = [c for c in checks_final if c["status"] == "fail"]
-    warns_final = [c for c in checks_final if c["status"] == "warn"]
     if not contract_ok:
         result["status"] = "partial"
         result["status_reason"] = "result.json missing contract fields: " + ", ".join(missing_fields)
+    advisory_checks = [c for c in checks_final if c.get("id") in ADVISORY_CHECK_IDS]
+    compliance_checks_final = [c for c in checks_final if c.get("id") not in ADVISORY_CHECK_IDS]
+    warns_compliance = [c for c in compliance_checks_final if c["status"] == "warn"]
+    fails_compliance = [c for c in compliance_checks_final if c["status"] == "fail"]
     result["compliance_checks"] = {
         "schema": "compliance/v1",
         "generated_at": now_iso(),
-        "overall": "fail" if fails_final else ("pass_with_warnings" if warns_final else "pass"),
-        "summary": {"pass": sum(1 for c in checks_final if c["status"] == "pass"), "warn": len(warns_final), "fail": len(fails_final), "skipped": sum(1 for c in checks_final if c["status"] == "skipped")},
-        "checks": checks_final,
+        "overall": "fail" if fails_compliance else ("pass_with_warnings" if warns_compliance else "pass"),
+        "summary": {
+            "pass": sum(1 for c in compliance_checks_final if c["status"] == "pass"),
+            "warn": len(warns_compliance),
+            "fail": len(fails_compliance),
+            "skipped": sum(1 for c in compliance_checks_final if c["status"] == "skipped"),
+        },
+        "checks": compliance_checks_final,
+    }
+    result["advisory_findings"] = {
+        "schema": "advisory-findings/v1",
+        "generated_at": now_iso(),
+        "note": (
+            "quality advisories from the batch geometry/typography/contrast audit, the per-page gold "
+            "standard and the native-chart disclosures; they are measurements, not gates: none is in "
+            "hard_ids, none can emit fail, and none changes root or mechanical status"
+        ),
+        "summary": {
+            "pass": sum(1 for c in advisory_checks if c["status"] == "pass"),
+            "warn": sum(1 for c in advisory_checks if c["status"] == "warn"),
+            "fail": sum(1 for c in advisory_checks if c["status"] == "fail"),
+            "skipped": sum(1 for c in advisory_checks if c["status"] == "skipped"),
+        },
+        "checks": advisory_checks,
     }
     if isinstance(result.get("metrics"), dict):
         result["metrics"]["compliance"] = dict(result["compliance_checks"]["summary"])
+        result["metrics"]["advisories"] = dict(result["advisory_findings"]["summary"])
 
     # ---- uncertainty taxonomy (the three required classes) ----------------
     if enrich_lib is not None:

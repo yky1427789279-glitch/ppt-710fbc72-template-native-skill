@@ -19,4 +19,4 @@ Modules:
     result_enrich additive result.json enrichment (rule map, coverage, taxonomy)
 """
 
-__version__ = "2.3.0"
+__version__ = "2.4.0"

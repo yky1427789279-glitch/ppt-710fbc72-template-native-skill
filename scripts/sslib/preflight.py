@@ -138,8 +138,12 @@ def _required_instruction_ids(brief: Any, deck: Any) -> set[int]:
     return {i for i in ids if i > 0}
 
 
-def run_preflight(*, work: Path | str, deck_path: Path | str | None = None) -> dict[str, Any]:
-    """Validate the plan and write ``work/preflight_report.json``. Never raises."""
+def run_preflight(*, work: Path | str, deck_path: Path | str | None = None, write: bool = True) -> dict[str, Any]:
+    """Validate the plan and, unless ``write`` is false, write ``work/preflight_report.json``.
+
+    ``write=False`` is used by ``build`` to print an early advisory summary without touching the
+    work tree, so a rejected build still writes nothing. Never raises.
+    """
     work_dir = Path(work)
     deck_file = Path(deck_path) if deck_path else work_dir / "deck.json"
     checks: list[dict[str, Any]] = []
@@ -163,7 +167,7 @@ def run_preflight(*, work: Path | str, deck_path: Path | str | None = None) -> d
 
     if not isinstance(deck, dict):
         add("deck_parse", "warn", f"{deck_file} is missing or is not a JSON object", [])
-        report = _finish(work_dir, checks, warnings, errors, next_actions, deck_file)
+        report = _finish(work_dir, checks, warnings, errors, next_actions, deck_file, write)
         return report
     slides = _as_list(deck.get("slides"))
     if not slides:
@@ -265,6 +269,46 @@ def run_preflight(*, work: Path | str, deck_path: Path | str | None = None) -> d
         f"{len(bad_layouts)} explicit layout selector(s) do not resolve" if bad_layouts else "explicit layout selectors resolve",
         bad_layouts)
 
+    # locked slides ----------------------------------------------------------
+    interpreted: dict[str, Any] = {}
+    if isinstance(brief, dict):
+        workorder = brief.get("workorder")
+        if isinstance(workorder, dict) and isinstance(workorder.get("interpreted"), dict):
+            interpreted = workorder["interpreted"]
+    locked: list[int] = []
+    for value in interpreted.get("locked_slides") or []:
+        try:
+            number = int(value)
+        except Exception:
+            continue
+        if number > 0 and number not in locked:
+            locked.append(number)
+    if locked:
+        violations: list[Any] = []
+        for entry in slides:
+            if not isinstance(entry, dict):
+                continue
+            edit = entry.get("edit") if isinstance(entry.get("edit"), dict) else None
+            if not edit:
+                continue
+            try:
+                target = int(edit.get("slide"))
+            except Exception:
+                continue
+            action = str(edit.get("action") or "").strip().lower()
+            if target in locked and action not in {"keep", ""}:
+                violations.append({"slide": target, "action": action})
+        add(
+            "locked_slides",
+            "warn" if violations else "pass",
+            (
+                f"{len(violations)} locked slide(s) are edited or removed"
+                if violations
+                else f"all {len(locked)} locked slide(s) stay untouched"
+            ),
+            violations,
+        )
+
     # instruction records ----------------------------------------------------
     required = _required_instruction_ids(brief, deck)
     instructions = deck.get("instructions") if isinstance(deck.get("instructions"), dict) else {}
@@ -296,7 +340,7 @@ def run_preflight(*, work: Path | str, deck_path: Path | str | None = None) -> d
     else:
         add("language", "pass", "deck language matches the interpreted task language")
 
-    return _finish(work_dir, checks, warnings, errors, next_actions, deck_file)
+    return _finish(work_dir, checks, warnings, errors, next_actions, deck_file, write)
 
 
 def _finish(
@@ -306,6 +350,7 @@ def _finish(
     errors: list[str],
     next_actions: list[str],
     deck_file: Path,
+    write: bool = True,
 ) -> dict[str, Any]:
     ok = not warnings and not errors
     report = {
@@ -324,10 +369,12 @@ def _finish(
         ),
     }
     path = work_dir / "preflight_report.json"
+    report["report_path"] = str(path)
+    if not write:
+        return report
     try:
         work_dir.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        report["report_path"] = str(path)
     except Exception:
         report["report_path"] = None
     return report

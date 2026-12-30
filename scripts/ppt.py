@@ -28,7 +28,7 @@ SKILL_DIR = SCRIPT_DIR.parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-from sslib import core, deck, evidence, finalize, intake, layout_gallery, pairing, plan as planlib, render, versioning  # noqa: E402
+from sslib import core, deck, evidence, finalize, independent_audit, intake, layout_gallery, pairing, plan as planlib, render, scaffold, source_pages, versioning  # noqa: E402
 from sslib.core import (  # noqa: E402
     DEFAULT_INPUT_DIR,
     DEFAULT_OUTPUT_DIR,
@@ -586,6 +586,10 @@ def cmd_inspect(args) -> int:
     save_state(work_dir, st)
     paper_path, paper_chars = write_paper_txt(brief, idx, work_dir)
     write_reading_pack(idx, figs, work_dir)
+    with timer(work_dir, "source_pages"):
+        page_state = source_pages.render_source_pages(brief, work_dir)
+    add_exceptions(work_dir, page_state.get("exceptions") or [])
+    scaffold_state = scaffold.write_deck_scaffold(brief, idx, figs, work_dir)
     template_profile = read_json(work_dir / "template_profile.json")
     gallery = layout_gallery.generate_layout_gallery(template_profile, work_dir)
     gallery_state = load_state(work_dir)
@@ -601,16 +605,29 @@ def cmd_inspect(args) -> int:
             where="sslib.layout_gallery.generate_layout_gallery",
         )])
     brief_md = write_brief_md(brief, idx, figs, template_profile, work_dir, paper_path, paper_chars, gallery=gallery)
+    extra_lines = source_pages.brief_section(page_state) + scaffold.brief_section(scaffold_state)
+    if extra_lines:
+        with open(work_dir / "brief.md", "a", encoding="utf-8") as handle:
+            handle.write("\n" + "\n".join(extra_lines) + "\n")
     if not (output_dir / "result.json").is_file() or getattr(args, "force_result", False):
         write_result_skeleton(output_dir, brief, "inspect")
     stdout_utf8()
     print(brief_md)
+    if extra_lines:
+        print("\n".join(extra_lines))
     gallery_display_path = _rel(gallery.get("path") or (work_dir / "layout-gallery.png"), work_dir.parent)
     if gallery.get("status") == "available":
         print(f"[layout-gallery: {gallery_display_path}; structural wireframe — NOT AN OFFICE RENDER; view before planning]")
     else:
         print(f"[layout-gallery: {gallery_display_path}; gallery unavailable; {gallery.get('reason_code')}: {gallery.get('reason')}]")
     print(f"[inspect: {len(idx.get('units', []))} evidence units, {len(figs.get('figures', []))} figures, {time.time() - t0:.1f}s; result.json skeleton written to {_rel(output_dir, work_dir.parent)}]")
+    if page_state.get("status") == "available":
+        sheet = page_state.get("contact_sheet") or {}
+        sheet_note = f"; contact sheet {sheet.get('pages')} pages" if sheet.get("status") == "available" else ""
+        print(f"[source pages: {len(page_state.get('pages') or [])} PNG at {page_state.get('dpi')} dpi under work/source_pages{sheet_note}; open the pages you quote or crop]")
+    else:
+        print(f"[source pages: {page_state.get('status')} — {page_state.get('reason')}]")
+    print(f"[deck scaffold: {scaffold_state.get('status')}; work/deck.template.json]" if scaffold_state.get("status") == "written" else f"[deck scaffold: {scaffold_state.get('status')} — {scaffold_state.get('reason')}]")
     if not deps.get("soffice"):
         print("[warn] LibreOffice (soffice) not found: the PPTX will still build, but there will be no PDF/previews and status=partial. If the runtime has an office-renderer, convert presentation.pptx with it and pass `build --pdf-source PATH`.]")
     return 0
@@ -1766,6 +1783,19 @@ def cmd_build(args) -> int:
         else:
             print(f"ERROR: {deck_path} is missing or has no `slides` list.\n{DECK_HINT}")
             return 2
+    try:
+        from sslib import preflight as preflight_lib
+
+        preflight_report = preflight_lib.run_preflight(work=work_dir, deck_path=deck_path, write=False)
+        preflight_warnings = preflight_report.get("warnings") or []
+        print(
+            f"preflight: {preflight_report.get('spec_preflight')} ({len(preflight_warnings)} warning(s))"
+            " — advisory only, see work/preflight_report.json"
+        )
+        for action in (preflight_report.get("next_actions") or [])[:5]:
+            print(f"  fix: {action}")
+    except Exception:
+        pass
     t0 = time.time()
     conv = Converter(ctx)
     try:
@@ -1894,6 +1924,20 @@ def cmd_build(args) -> int:
                 pdf = export_report.get("pdf", {})
                 prev = export_report.get("previews", {})
                 print(f"export: {exp.get('pdf_path')} ({exp.get('engine')}) — {pdf.get('page_count')} pages, {len(pdf.get('fonts') or [])} fonts, previews {prev.get('count')} + montage {'✓' if prev.get('montage') else '✗'}")
+                if (time.time() - t0) > max(60.0, budget - 120.0):
+                    print("budget guard: skipping the independent re-render audit; finalize records it as unavailable")
+                else:
+                    with timer(work_dir, "independent_audit"):
+                        audit = independent_audit.run_independent_audit(
+                            pptx_path=Path(built["pptx_path"]),
+                            first_pdf=output_dir / "presentation.pdf",
+                            first_preview_dir=output_dir / "preview",
+                            work_dir=work_dir,
+                            output_dir=output_dir,
+                            first_engine=exp.get("engine"),
+                        )
+                    add_exceptions(work_dir, audit.get("exceptions") or [])
+                    print(f"independent re-render: {audit.get('status')}" + (f" — {audit.get('summary_note')}" if audit.get("summary_note") else f" — {audit.get('reason')}"))
             else:
                 print("export FAILED (recorded; result will be partial):")
                 for e in exp.get("exceptions", [])[:4]:

@@ -558,6 +558,58 @@ def _shape_norm_autofit(shape: ET.Element) -> tuple[bool, float]:
     return True, scale
 
 
+AUTOFIT_ELEMENT_RE = re.compile(rb"<a:(?:normAutofit|spAutoFit)\b")
+_SLIDE_PART_RE = re.compile(r"^ppt/slides/slide\d+\.xml$")
+_NOTES_PART_RE = re.compile(r"^ppt/notesSlides/notesSlide\d+\.xml$")
+_TEMPLATE_PART_RE = re.compile(r"^ppt/(?:slideMasters/slideMaster\d+|slideLayouts/slideLayout\d+|notesMasters/notesMaster\d+)\.xml$")
+
+
+def autofit_inventory(pptx_path: str | Path) -> dict[str, Any]:
+    """Count AutoFit elements per part family of a PPTX package.
+
+    Slide parts are the delivered pages: authored text must carry explicit sizes and never rely on
+    ``normAutofit``/``spAutoFit``. Master, layout and notesMaster parts are template-owned and stay
+    byte-identical, so their AutoFit is disclosed instead of removed. Never raises.
+    """
+    path = Path(pptx_path)
+    inventory: dict[str, Any] = {
+        "slide_total": 0,
+        "slide_parts": {},
+        "notes_total": 0,
+        "template_total": 0,
+        "template_parts": {},
+    }
+    if not path.is_file():
+        return inventory
+    try:
+        with zipfile.ZipFile(path) as archive:
+            for name in archive.namelist():
+                if not name.endswith(".xml"):
+                    continue
+                if _SLIDE_PART_RE.match(name):
+                    family = "slide"
+                elif _NOTES_PART_RE.match(name):
+                    family = "notes"
+                elif _TEMPLATE_PART_RE.match(name):
+                    family = "template"
+                else:
+                    continue
+                count = len(AUTOFIT_ELEMENT_RE.findall(archive.read(name)))
+                if not count:
+                    continue
+                if family == "slide":
+                    inventory["slide_total"] += count
+                    inventory["slide_parts"][name] = count
+                elif family == "notes":
+                    inventory["notes_total"] += count
+                else:
+                    inventory["template_total"] += count
+                    inventory["template_parts"][name] = count
+    except Exception:
+        return inventory
+    return inventory
+
+
 def _shape_text_role(
     shape_name: str,
     text: str,

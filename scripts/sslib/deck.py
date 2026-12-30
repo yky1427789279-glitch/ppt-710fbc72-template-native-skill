@@ -301,6 +301,7 @@ def _set_title_text(slide, title: str, region: dict[str, Any], profile: dict[str
             tf.text = title
             try:
                 tf.word_wrap = True
+                tf.auto_size = MSO_AUTO_SIZE.NONE
             except Exception:
                 pass
             _set_name(shape, f"TITLE_{title[:24]}")
@@ -1108,6 +1109,10 @@ def build_slide_content(
             tf.text = ""
             tf.word_wrap = True
             try:
+                tf.auto_size = MSO_AUTO_SIZE.NONE
+            except Exception:
+                pass
+            try:
                 body_placeholder.left = Emu(text_rect[0])
                 body_placeholder.top = Emu(text_rect[1])
                 body_placeholder.width = Emu(text_rect[2])
@@ -1439,6 +1444,10 @@ def _rewrite_bullets(slide, bullets: list[dict[str, Any]], plan: dict[str, Any],
     fit = fit_bullets(bullets, box_w, box_h, base_size)
     tf.clear()
     tf.word_wrap = True
+    try:
+        tf.auto_size = MSO_AUTO_SIZE.NONE
+    except Exception:
+        pass
     numbered = entry_role == "agenda"
     for i, b in enumerate(bullets):
         p = tf.paragraphs[0] if i == 0 else tf.add_paragraph()

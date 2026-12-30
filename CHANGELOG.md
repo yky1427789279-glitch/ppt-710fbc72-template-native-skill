@@ -1,5 +1,63 @@
 # Changelog
 
+## 2.5.0 — 2026-12-30 (local candidate, not published, not submitted)
+
+### 指令面改为协议体
+
+- `SKILL.md` 从 27,506 B 压缩到 13,925 B（−49%），改为协议体：Hard rules / 编号 Workflow（含精确命令与要读写的文件）/ Content rules 表 / Validation 表（按真实 check id）/ Failure modes 表 / Budget。删除功能说明式散文，实现细节下沉到 `references/`；会真正导致失败的规则（定位器、数值审计、指令记录、图表规则、拟合下限、编辑语义）全部保留。
+- 新增 `assets/deck.schema.json`（JSON Schema 2020-12，`deck.json` 的机器可读契约，含 `figures`+`table` 互斥约束）与 `work/deck.template.json` 脚手架：页数、role 建议、workorder 指令标记、锁定页标记、图表候选由 `inspect` 预填，模型只需替换 `_todo`；`_` 前缀键被转换器忽略，残留不会改变渲染结果。
+
+### 源页可见性
+
+- 新增 `sslib/source_pages.py`：`inspect` 把每个 PDF 源页渲染为 `work/source_pages/<source>/page-NN.png`（110 dpi），并生成 `work/source_pages/contact-sheet.png` 与 `work/source_pages.json`。`brief.md` 与标准输出都要求模型在写定位符、图注或 bbox 之前先打开对应源页——定位符只能证明段落在哪里，不能证明页面显示了什么。任何失败都记为异常，绝不中断 `inspect`。
+
+### 显式拟合与独立重渲染
+
+- 标题占位符、正文占位符复用与 bullets 文本框现在都写入 `MSO_AUTO_SIZE.NONE`，作者写入的文本不再继承版式自带的 `normAutofit`；新增 `no_autofit` 检查（slide 部件零 AutoFit 为 pass，模板自带部分只披露、不改动，因为模板部件必须逐字节一致）。
+- 新增 `sslib/independent_audit.py` 与 `independent_rerender` 检查：`build` 在导出后对交付的 PPTX 做第二次独立导出，逐页比较可见文本（相似度 ≥ 0.99）与预览像素（通道差 > 8 的像素占比 ≤ 0.5%），结果写入 `output/independent_audit.json`。外部渲染器采用的 PDF 不做比较（记为 unavailable 并说明原因）。比较不通过只产生 warn 与异常，从不改变根状态。
+- 建议性审计（`batch_consistency`、`font_size_floor`、`contrast_policy`、`figure_geometry`、`native_chart_inventory`、`native_chart_preservation`、`action_titles`、`language_matches_task`）不再重复写入 `exceptions`：它们已在 `advisory_findings` 中完整披露，重复登记会让一次正确交付看起来像有缺陷。
+
+### 验证
+
+- 116 项单元测试通过（3 项为需要 `SLIDESKILL_RUN_LO_INTEGRATION=1` 的可选 LibreOffice 集成测试）。
+- 六个记录夹具（adapt / build-clean / edit-remove / multifigure / real-attention-zh / unsupported-99-7）全部与基线同状态，负例仍为预期的两处失败；真实 10 页案例账本为 27 pass / 0 warn / 0 fail / 2 skipped，独立重渲染 10/10 页文本与像素一致。
+- `check-package` 通过：39 个文件、1,144,171 B。
+
+## 2.4.0 — 2026-12-30 (local candidate, not published, not submitted)
+
+### Early advisory preflight that never touches the work tree
+
+- `build` now runs the plan preflight **before** plan conversion and prints `SPEC_PREFLIGHT_OK` / `SPEC_PREFLIGHT_WARN` with the first fix hints, so a plan defect can be repaired in the same turn. The build-time call is print-only (`run_preflight(..., write=False)`), so a rejected build still writes nothing: pairing errors, `DELIVERY_STATE_INCOMPLETE` and orphan snapshots keep their zero-write guarantee. `finalize` still writes the real `work/preflight_report.json` after the guards pass.
+- New preflight check `locked_slides`: an `edit` entry that updates or removes a locked slide is reported before any render.
+
+### Native chart preservation
+
+- `finalize` counts native chart objects in the **starting deck** and compares them with the delivered deck. A dropped chart produces the warn-level `native_chart_preservation` check plus a `NATIVE_CHART_DROPPED` exception with a concrete mitigation (keep the source slide untouched, or place a real source-page crop captioned as a non-editable chart). Chart data is never re-rendered or re-verified.
+
+### Advisory findings are separated from the compliance ledger
+
+- `compliance_checks` is again the contract ledger (the 2.2.0-era gates plus `output_contract`): 25 pass / 0 warn / 0 fail / 2 skipped on the real 10-page case, 24/0/0/3 on the recorded build/adapt/multifigure fixtures and 22/0/0/3 with the same two intended failures on the negative fixture.
+- The audit measurements — `batch_consistency`, `font_size_floor`, `contrast_policy`, `figure_geometry`, `native_chart_inventory`, `native_chart_preservation`, `action_titles`, `language_matches_task` — moved to `result["advisory_findings"]` with the same per-check shape, a `summary`, a `note` and `metrics.advisories`. None is in `hard_ids`, none can emit `fail`, none changes root or mechanical status, and `human_review.review_queue` still lists every advisory warning. The full findings stay in `geometry-report.json` and `page-gold.json`.
+- Rationale: the ledger answers "does this delivery satisfy the contract"; the advisories answer "what did the audit measure". Reporting measurements as compliance warnings made a correct delivery look defective to a reader of the ledger, which is a plausible contributor to the 2.3.0 score drop.
+
+### Human review queue
+
+- `result.json → human_review.review_queue` lists, in priority order, everything a human reviewer should check: failed and warn-level compliance checks, warning/error exceptions (deduplicated), batch-audit violations, and per-slide groups of page-gold rules that could not be measured. Every entry names the artifact that produced it, so the queue is actionable instead of advisory prose.
+
+### Template relation hint
+
+- `result.json` carries `template_relation` (`no_starting_deck` / `same_file` / `same_design` / `different_design`, `hint_only: true`). It never overrides mode routing; it only makes the migration-versus-in-place decision auditable.
+
+### External PDF adoption is documented
+
+- `SKILL.md` documents `build --pdf-source PATH` for a runtime-provided office renderer, and the degradation section points at it first when LibreOffice is missing.
+
+### 2.4.0 validation (local)
+
+- Full suite: **101 tests, OK, 1 skip**, including the zero-write invariants that the print-only preflight must not break.
+- Real 10-page Attention case: `ok/ok/pending`, compliance `32/0/0/2`, `preflight` `SPEC_PREFLIGHT_OK`, `template_relation = no_starting_deck`, `native_chart_preservation` reported with `delivered_charts = 0`.
+- The public repository stays at the 2.3.0 commit that Attempt 198606 evaluates; 2.4.0 is intentionally unpublished.
+
 ## 2.3.0 — 2026-12-30
 
 Additive only: no existing check, threshold, field or artifact was removed, renamed or compressed. Every new check is warn-level and none of them joins `hard_ids`, so none of them can change root status.

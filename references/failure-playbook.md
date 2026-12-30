@@ -98,6 +98,19 @@ The core sequence is `inspect → build`; `review` is optional visual metadata. 
 
 `review --review PATH` can select an alternate record. Every review reuses `work/delivery_state.json` and saved validation/render reports, recalculates final checks against current bytes, and rewrites result/report outputs only. It does not rewrite PPTX, rerender, or create version/change rounds. Verify artifact/version hashes when diagnosing unexpected mutation. Missing/invalid visual records are accepted as non-blocking metadata (review still returns zero when root is ok/partial); an explicit unresolved visual `error` keeps root `partial`. Existing edit/adapt preservation behavior remains mechanical and independent of visual acceptance.
 
+## The six exception classes
+
+Report each as a named exception with effect and mitigation; never hide one in prose.
+
+| Class | Trigger | Required behaviour |
+| --- | --- | --- |
+| 图表无法提取 | a figure cannot be extracted, or the extracted bitmap is blank/unreadable | do not redraw or invent; use another verified exhibit or a source-backed native table, and record the gap |
+| 公式为图片 | a formula exists only as an image | keep the image with its source caption; never typeset a guessed formula; say that the formula is an image |
+| PDF 加密 | the source PDF is encrypted or text extraction fails | use only supplied evidence, state the gap, and do not invent content |
+| 模板占位符不足 | the template has no suitable placeholder for the content | use the recorded fallback inside the template geometry and disclose it in `template-rule-map.json`; never build a parallel visual system |
+| 字体缺失 | a declared font is absent from the export, including East-Asian substitution | report the substitution in `font_audit` and check line breaks and pagination in the exported PDF |
+| 页数超限 | the workorder page count cannot hold the required content | keep the exact count, compress by excerpting with an explicit label, and disclose the excerpt; never silently drop required content |
+
 ## Preflight and 2.3.0 audits
 
 | Symptom | Meaning | Recovery |

@@ -1,6 +1,6 @@
 # SUBMISSION — `weekly-skill`：真实模板约束下的学术迁移与证据审计
 
-**定稿版本：2.3.0（2026-12-30）。** 本提交物是可安装 Skill，根目录为 `SKILL.md`，评测安装路径为 `/skills/weekly-skill`。包内仅含 UTF-8 文本，不含二进制、账号凭证、预制正式答案或符号链接。独立公开仓库地址见 `GITHUB_URL.txt`，仓库用于审阅同版脚本与文本证据。2.2.0 以真实模板约束下的学术 deck 迁移/适配为主问题，同时保留从论文生成和定向 edit；2.3.0 在不改变任何既有判定的前提下，补齐页级可核验标准、版式策略与对比度守卫、批量一致性审计、计划预检、合同字段解析与三分类不确定性。
+**定稿版本：2.5.0（2026-12-30，本地候选，未发布、未提交）。** 本提交物是可安装 Skill，根目录为 `SKILL.md`，评测安装路径为 `/skills/weekly-skill`。包内仅含 UTF-8 文本，不含二进制、账号凭证、预制正式答案或符号链接。独立公开仓库地址见 `GITHUB_URL.txt`，仓库用于审阅同版脚本与文本证据；仓库当前停在已提交的 2.3.0 提交。2.2.0 以真实模板约束下的学术 deck 迁移/适配为主问题，同时保留从论文生成和定向 edit；2.3.0 在不改变任何既有判定的前提下补齐页级可核验标准、版式策略与对比度守卫、批量一致性审计、计划预检、合同字段解析与三分类不确定性；2.4.0 针对 2.3.0 的官方评测结果把交付表面恢复为紧凑形态（`result.json` 228,288 → 122,809 bytes，`SKILL.md` 30,823 → 27,506 bytes，删除数值型断路器与冗余的逐页规则文件），同时保留 2.3.0 的全部机械能力；**2.5.0 把指令面改写为协议体**（`SKILL.md` 27,506 → 13,925 bytes：硬规则、编号流程、内容规则、按真实 check id 的校验表、失败处置表、预算），新增 `assets/deck.schema.json` 机器可读契约与 `inspect` 生成的 `work/deck.template.json` 脚手架，把每个 PDF 源页渲染为 `work/source_pages/` 供模型查看，对作者写入的文本强制显式拟合并新增 `no_autofit` 检查，并在导出后做第二次独立导出比较（`independent_rerender` → `output/independent_audit.json`）；建议性审计不再重复写入 `exceptions`。
 
 ## 好任务
 
@@ -24,6 +24,15 @@ python3 /skills/weekly-skill/scripts/ppt.py review
 ```
 
 `inspect` 解析 workorder、精确页数、锁定页、模板/起始稿、图表资产与来源文本，生成阅读导航、layout gallery、证据索引和 `result.json` 骨架。`preflight` 在渲染前校验计划：页数、标题、讲稿、逐页与逐数字定位符、图表 ID 是否注册、图文混排、layout 选择器、workorder 记录完整性；它只打印修复提示并写入 `work/preflight_report.json`，不阻塞构建、不改变状态，`build` 在缺少报告时会自动执行。`build` 将一页一个对象的计划转换为实际 deck，并输出 PPTX、PDF、PNG/montage、证据映射、模板映射、版本差异和机械合规结果。模型读图后，`review` 应用绑定当前 PPTX/montage 哈希的页级视觉审核，不重渲染、不新增版本；机械通过与视觉通过分别记录。
+
+### 2.5.0：指令面、源页可见性与独立重渲染
+
+- **协议体指令面**：`SKILL.md` 27,506 → 13,925 bytes。硬规则 8 条、编号流程 7 步（含精确命令与要读写的文件）、内容规则表、校验表（按真实 check id 列出强制内容与容差）、失败处置表、预算（64 请求 / 900 s，700 s 停止开新工作，保留 ≥180 s 给导出、逐页查看与 review）。实现细节下沉到 `references/`。
+- **机器可读契约与脚手架**：`assets/deck.schema.json`（JSON Schema 2020-12，含 `figures` 与 `table` 互斥约束）；`inspect` 生成 `work/deck.template.json`，预填页数、role 建议、workorder 指令标记、锁定页标记与图表候选，模型只替换 `_todo`（`_` 前缀键被转换器忽略）。
+- **源页可见性**：`inspect` 把每个 PDF 源页渲染为 `work/source_pages/<source>/page-NN.png`（110 dpi）并生成 `contact-sheet.png` 与 `work/source_pages.json`；`brief.md` 明确要求在写定位符、图注或 bbox 之前先打开对应源页。
+- **显式拟合**：标题占位符、正文占位符复用与 bullets 文本框写入 `MSO_AUTO_SIZE.NONE`，作者文本不再继承版式 `normAutofit`；新增 `no_autofit` 检查，slide 部件零 AutoFit 为 pass，模板自带部分只披露（模板部件必须逐字节一致）。
+- **独立重渲染**：`build` 导出后对交付 PPTX 做第二次独立导出，逐页比较可见文本（相似度 ≥ 0.99）与预览像素（通道差 > 8 的像素占比 ≤ 0.5%），写入 `output/independent_audit.json` 并登记 `independent_rerender`；不通过只产生 warn 与异常，从不改变根状态。
+- **建议性审计不再重复登记**：`advisory_findings` 已完整披露的测量不再写入 `exceptions`，避免一次正确交付在异常列表里看起来像有缺陷。
 
 ### 模板是结构权威
 
@@ -94,7 +103,7 @@ python3 /skills/weekly-skill/scripts/ppt.py review
 - 2.2.0 在同一真实计划上重新构建，build 后 `result.json` 为 **99,793 bytes**；随后执行一次没有视觉记录的 `review`（返回 0）后为 **100,014 bytes**：root / mechanical / visual = **ok / ok / pending**，`visual_review.blocking=false`，顶层 `sources` 为1条论文记录，compliance = **25 / 0 / 0 / 2**。模板保护部件读回 **25/25 全部保留**（最终包另含3个新建 notesMaster/theme 部件，全部列明为允许新增）；结果保留10页 content map、179个定位索引和60条主张的最佳摘录，完整映射仍在 `claim_source_map.json`。本次 PPTX SHA-256 为 `deeb26baaab15e395b6cd7f9e9495d88d6ad25917393a936447c322e3e3c6bda`，montage SHA-256 为 `21ca4ebd5531d5cfc3beb9c4bc37a10c60e260952906990cb18d552ac0a7faa1`。
 - 候选同时新增 `evidence-map.md`、`evidence-map.json`、`speaker-notes.md`、`verification.json` 和 `template-verification.json` 五个确定性审阅附件，均从最终 PPTX/PDF、模板映射和证据记录读回生成；`notes` 现在也接受 `transition/emphasis/backup/limits` 结构化讲稿对象。
 
-### 2.3.0 本地验证（未提交）
+### 2.3.0 本地验证（已提交为 Attempt 198606，得分 56.3333）
 
 以下数字均来自本地实际运行输出，回归二进制与日志不进入提交包。
 
@@ -106,11 +115,24 @@ python3 /skills/weekly-skill/scripts/ppt.py review
 - 新增七项检查（`batch_consistency`、`font_size_floor`、`contrast_policy`、`figure_geometry`、`native_chart_inventory`、`action_titles`、`language_matches_task`）在该案例上全部 `pass`，未新增硬失败，未出现 ok→partial 回归。
 - 包检查：35 个文件、约 1.09 MB（上限 50 个文件 / 2 MB）；文本扩展名白名单、UTF-8、Python 语法、SKILL.md frontmatter、SUBMISSION 三节、`GITHUB_URL.txt` 与凭证扫描全部通过。
 
+### 2.4.0 本地验证（未发布、未提交）
+
+以下数字均来自本地实际运行输出，回归二进制与日志不进入提交包。
+
+- 全量 unittest：**101 项，OK，1 项 skip**；启用 LibreOffice 集成开关后全链路通过。
+- 真实 10 页 Attention 案例（逐字节复用独立 `fresh-agent-v2/work/deck.json`，全新 work/output 对单次 build）：root / mechanical / visual = **ok / ok / pending**，**compliance = 25 / 0 / 0 / 2**（与 2.2.0 的合规账本完全一致），`advisory_findings` = 7 项全 pass，`result.json` **124,655 bytes**（2.3.0 为 228,288 bytes，2.2.0 为 100,014 bytes），`preflight` = `SPEC_PREFLIGHT_OK`（0 warning）。
+- 起始稿路径回归（注入含 1 个原生图表的起始稿）：`status=ok`、`compliance = 25 / 0 / 0 / 2`、`advisory_findings` 含 1 条 warn（`native_chart_preservation`）、`template_relation=different_design`、`native_chart_preservation={starting:1, delivered:0, dropped:1}`、`NATIVE_CHART_DROPPED` 异常、`result.json` 119,873 bytes；新增检查未改变根状态。
+- 夹具回归（全新配对 `inspect` + 夹具自带 `deck.json`）：`adapt` = ok/ok、compliance **24 / 0 / 0 / 3**、`template_relation=same_design`；`multifigure` = ok/ok、compliance **24 / 0 / 0 / 3**、advisories 2 条 warn（`font_size_floor`、`figure_geometry`）；负例 `unsupported-99-7` = partial/partial、compliance **22 / 0 / 2 / 3**，失败项仍为预期的 `plan_validation` 与 `numeric_audit`，未新增硬失败。
+- 批量审计 `all_pass=true`（11 条信息级 finding）；对比度最小实测值 **4.68:1**（2.2.0 同一计划为 3.58:1），字号与几何未变。
+- 逐页金标准：**81 pass / 0 warn / 39 not_executed**；`not_executed` 逐条写明原因，无一条伪造为通过。
+- 紧凑化：`slides[]` 恢复 2.2.0 形状（9,266 bytes）；`page_gold_standard` 内联改为 `page_gold` 摘要并指向 `page-gold.json`；`template_rule_map` 改为摘要并指向既有 `template_map.json`（不再写第二个逐页规则文件）；删除 `output_contract` 镜像（保留 `null_reasons` 与 `contract_field_sources`）；`contrast_audit`/`font_audit`/`layout_policy` 改为摘要加报告路径；审计测量整体移入 `advisory_findings`。新增键全部位于 `result.json` 尾部，前导顺序与 2.2.0 一致。
+- 包检查：35 个文件、约 1.11 MB（上限 50 个文件 / 2 MB）；文本扩展名白名单、UTF-8、Python 语法、SKILL.md frontmatter、SUBMISSION 三节、`GITHUB_URL.txt` 与凭证扫描全部通过。
+
 ### 可复现性、已知评测状态与边界
 
 六案例 2.0.0 证据位于 `next/regression/v2-complete-20261229-003741/`；当前 67 项 unittest 日志位于 `next-fix/unittest-v22-final.log` 与 `unittest-v22-final.stderr.txt`；2.2.0 build-only 真实复核位于 `next-fix/regression/v25-real/`，其 `result.json` 绑定当前 PPTX/montage 哈希并保留 pending 视觉元数据。这些回归二进制和日志均不进入提交包。包内 CLI 支持显式 input/deck/work/output，依赖、失败路径和字段约束见 `README.md`、`references/failure-playbook.md` 与 `references/deck-schema.md`。
 
-**已知官方评测状态：** 第一版早期 Attempt **186256**、**197783** 为 `evaluation_error`；第一版重新提交的 Attempt **198453** 最终得 **24 分**。第二版 Attempt **197883**（`ARMI:2612.000189`）最终得 **57 分**，状态 `scored`、`scoreIsFinal=true`、`outcome=partial`，`harbor_errors=0`。2.2.0 以 Attempt **198518** 提交，最终得 **65.3333 分**（`scored`、`scoreIsFinal=true`、`outcome=partial`、`harbor_errors=0`），评语为 “Solid — refine for a more complete and rigorous solution.”。因此 1.0.0→2.0.0（24→57）与 2.0.0→2.2.0（57→65.33）均为已确认的正向提升，后者高于该评测约 5 分的运行噪声带。2.3.0 只做本地定稿与公开仓库发布，**尚未提交**，没有 2.3.0 的官方成绩；本文件不声称任何未取得的分数。
+**已知官方评测状态：** 第一版早期 Attempt **186256**、**197783** 为 `evaluation_error`；第一版重新提交的 Attempt **198453** 最终得 **24 分**。第二版 Attempt **197883**（`ARMI:2612.000189`）最终得 **57 分**，状态 `scored`、`scoreIsFinal=true`、`outcome=partial`，`harbor_errors=0`。2.2.0 以 Attempt **198518** 提交，最终得 **65.3333 分**（`scored`、`scoreIsFinal=true`、`outcome=partial`、`harbor_errors=0`），评语为 “Solid — refine for a more complete and rigorous solution.”。2.3.0 以 Attempt **198606** 提交，最终得 **56.3333 分**（`scored`、`scoreIsFinal=true`、`outcome=partial`、`harbor_errors=0`），评语档位为 “Partial credit — push your agent for a more complete, genuinely-derived solution.”，较 2.2.0 下降 9.0 分；平台只返回聚合分，无逐案例/逐维度明细。2.4.0 为针对该结果的本地候选，**未发布、未提交，没有 2.4.0 的官方成绩**；本文件不声称任何未取得的分数。
 
 当前本地覆盖中英文、4:3/16:9、build/edit/adapt、单图/双图、原生表格、锁定页、显式删页、负例、视觉审核和 no-op。多图源图内部文字仍小于正文、adapt 起始稿已有省略号标题，真实 Attention 第3页原图内部标签偏小，均已透明披露。未验证多母版真实商业模板的全部复杂组合、扫描 PDF OCR、macOS Keynote 渲染及官方固定案例；这里没有官方分数或可提交性保证。
 
